@@ -45,10 +45,13 @@ class LlmClient {
 
   async chat(messages, { json = false, temperature } = {}) {
     const cfg = this.getConfig().llm;
-    if (!cfg.enabled) throw new Error('LLM 未启用（当前仅用于连通性测试，评分不受影响）');
-    if (!cfg.apiKey) throw new Error('LLM API Key 未填写');
+    if (!cfg.enabled) throw new Error('请先启用大模型接口');
+    if (!cfg.apiKey) throw new Error('API Key 未填写');
+    if (!cfg.baseUrl) throw new Error('接口地址未填写');
+    if (!cfg.model) throw new Error('模型名未填写');
 
-    const url = `${cfg.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+    const baseUrl = cfg.baseUrl.trim().replace(/\/+$/, '');
+    const url = /\/chat\/completions$/i.test(baseUrl) ? baseUrl : `${baseUrl}/chat/completions`;
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), cfg.timeoutMs || 60000);
     this.calls += 1;
@@ -66,10 +69,22 @@ class LlmClient {
       });
       if (!res.ok) {
         const t = await res.text().catch(() => '');
-        throw new Error(`LLM 返回 ${res.status}：${t.slice(0, 300)}`);
+        let detail = t.slice(0, 300);
+        try {
+          const parsed = JSON.parse(t);
+          detail = parsed?.error?.message || parsed?.message || detail;
+        } catch {}
+        throw new Error(`模型接口返回 ${res.status}${detail ? `：${detail}` : ''}`);
       }
-      const data = await res.json();
-      return { content: data?.choices?.[0]?.message?.content || '', usage: data?.usage || null };
+      let data;
+      try { data = await res.json(); }
+      catch { throw new Error('模型接口返回的不是 JSON，请检查接口地址是否为 OpenAI 兼容的 Chat Completions 接口'); }
+      const content = data?.choices?.[0]?.message?.content;
+      if (typeof content !== 'string' || !content.trim()) {
+        const reason = data?.error?.message || data?.message || '响应中没有 choices[0].message.content';
+        throw new Error(`模型接口响应格式不兼容：${reason}`);
+      }
+      return { content, usage: data?.usage || null };
     } finally {
       clearTimeout(timer);
     }
@@ -108,7 +123,9 @@ class LlmClient {
   async ping() {
     const t0 = Date.now();
     const { content } = await this.chat([{ role: 'user', content: '只回复两个字：正常' }], { temperature: 0 });
-    return { ok: true, latencyMs: Date.now() - t0, reply: content.trim().slice(0, 40) };
+    const reply = content.trim().slice(0, 40);
+    if (!reply) throw new Error('模型接口已连接，但没有返回有效文本');
+    return { ok: true, latencyMs: Date.now() - t0, reply };
   }
 }
 
