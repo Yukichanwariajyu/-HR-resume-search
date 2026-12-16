@@ -1,0 +1,17 @@
+{
+  "name": "boss-recruit-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Boss直聘招聘自动化助手（桌面版）：自动判断对话阶段、读取在线简历、两轮评分、自动执行求简历/淘汰，并产出看板与运行报告",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "node src/launch.js",
+    "browser": "node src/launch.js --browser",
+    "app": "electron ."
+  },
+  "author": "",
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "electron": "^44.7.2"
+  }
+}

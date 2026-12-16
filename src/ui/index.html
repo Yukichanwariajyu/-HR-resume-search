@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Boss直聘招聘自动化助手</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f6fed'/%3E%3Ctext x='16' y='22' font-size='18' font-family='sans-serif' fill='%23fff' text-anchor='middle'%3EB%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">B</div>
+    <div>
+      <h1>Boss直聘招聘自动化助手</h1>
+      <p class="sub" id="brandSub">本地桌面版 · 全自动模式</p>
+    </div>
+  </div>
+
+  <div class="topbar-right">
+    <div class="theme-picker" id="themePicker" title="切换配色主题">
+      <button class="theme-dot" data-theme="mist"   style="--c:#6B86B8" title="雾蓝（默认）"></button>
+      <button class="theme-dot" data-theme="sage"   style="--c:#7A9A8A" title="青苔"></button>
+      <button class="theme-dot" data-theme="mauve"  style="--c:#A78B9E" title="藕荷"></button>
+      <button class="theme-dot" data-theme="sand"   style="--c:#B49174" title="暖砂"></button>
+    </div>
+    <div class="pill" id="pillQuota"><span class="dot"></span><span id="pillQuotaText">今日外发 0/60</span></div>
+    <div class="pill" id="pillRun"><span class="dot"></span><span id="pillRunText">空闲</span></div>
+    <div class="pill pill-danger hidden" id="pillStop"><span class="dot"></span><span id="pillStopText">紧急停止中</span></div>
+    <div class="pill pill-warn hidden" id="pillCircuit"><span class="dot"></span><span id="pillCircuitText">风控熔断</span></div>
+    <button class="btn ghost" id="btnOpenChrome">启动专用 Chrome</button>
+    <!-- 唯一的运行/停止按钮：空闲「开始运行」→ 运行中「停止」→ 停止后「继续运行」 -->
+    <button class="btn primary" id="btnStart">开始运行</button>
+  </div>
+</header>
+
+<div class="riskbar" id="riskBar">
+  <strong>安全运行模式：</strong>所有点击、输入、滚动都由<b>拟真交互引擎</b>下发——真实鼠标轨迹（贝塞尔 + 过冲修正）、逐键序列、对数正态停顿分布；同时受<b>行为节流护栏</b>约束每日/每小时外发上限、最小硬间隔与工作时段，超限直接拒绝执行。
+  建议首次先开「试运行」验证选择器，再逐步放开自动动作。
+  <button class="btn tiny ghost" id="btnHideRisk">收起</button>
+</div>
+
+  <div class="stopbar hidden" id="stopBanner">
+  <span class="stopbar-dot"></span>
+  <div class="stopbar-text">
+    <b>已停止</b>
+    <span id="stopBannerReason"></span>
+    <span class="stopbar-hint">所有自动动作与外发都已挂起。点右上角「继续运行」即可解除并开始新一轮（解除后建议先到「运行」页做一次就绪检查）。</span>
+  </div>
+  <div class="row">
+    <button class="btn tiny ghost" id="btnResetQuotaTop">清零今日计数</button>
+  </div>
+</div>
+
+<nav class="tabs">
+  <button class="tab active" data-tab="board">看板</button>
+  <button class="tab" data-tab="positions">岗位</button>
+  <button class="tab" data-tab="run">运行</button>
+  <button class="tab" data-tab="report">报告</button>
+  <button class="tab" data-tab="config">配置</button>
+</nav>
+
+<main>
+
+<section class="panel active" id="tab-board">
+  <div class="notebar" id="demoNote" style="display:none">
+    当前看板包含<b>示例数据</b>（data/logs/run_log_DEMO.json），用于展示图表效果。删除该文件后即只显示你自己的运行记录。
+  </div>
+  <div class="kpis" id="kpis"></div>
+
+  <div class="grid2">
+    <div class="card">
+      <div class="card-head"><h3>简历等级分布</h3><span class="hint">累计</span></div>
+      <div class="chart-wrap" style="height:240px"><canvas id="chartGrade" role="img" aria-label="简历等级分布环形图">A/B/C/D 等级分布</canvas></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h3>每日处理量</h3><span class="hint">近 14 天</span></div>
+      <div class="chart-wrap" style="height:240px"><canvas id="chartDaily" role="img" aria-label="每日处理量堆叠柱状图">每日处理量</canvas></div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <div class="card-head"><h3>动作构成</h3><span class="hint">累计</span></div>
+      <div class="chart-wrap" style="height:220px"><canvas id="chartAction" role="img" aria-label="动作构成条形图">求简历/淘汰/收到简历</canvas></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h3>失败环节分布</h3><span class="hint">用于定位需要校准的选择器</span></div>
+      <div class="chart-wrap" style="height:220px"><canvas id="chartFail" role="img" aria-label="失败环节条形图">失败环节分布</canvas></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h3>优先推进名单（A / B 级）</h3><span class="hint" id="cntShortlist">0</span></div>
+    <table class="table" id="tblShortlist">
+      <thead><tr><th>等级</th><th>分数</th><th>候选人</th><th>投递岗位</th><th>关键词</th><th>主要亮点</th><th>动作</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <div class="grid3">
+    <div class="card">
+      <div class="card-head"><h3>跨岗位推荐</h3><span class="hint" id="cntCross">0</span></div>
+      <div class="list" id="listCross"><p class="empty">暂无数据</p></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h3>待人工筛选（C 级）</h3><span class="hint" id="cntManualC">0</span></div>
+      <div class="list" id="listManualC"><p class="empty">暂无数据</p></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h3>失败明细</h3><span class="hint" id="cntFail">0</span></div>
+      <div class="list" id="listFail"><p class="empty">暂无数据</p></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h3>最近运行</h3><button class="btn tiny ghost" id="btnRefreshBoard">刷新</button></div>
+    <table class="table" id="tblRuns">
+      <thead><tr><th>运行 ID</th><th>日期</th><th>处理</th><th>成功</th><th>失败</th><th>耗时</th><th>状态</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel" id="tab-positions">
+  <div class="kpis" id="posKpis"></div>
+
+  <div class="card">
+    <div class="card-head">
+      <h3>岗位清单</h3>
+      <div class="row">
+        <button class="btn tiny ghost" id="btnPosBatchToggle">全选</button>
+        <button class="btn primary tiny" id="btnPosBatchStart" disabled>批量筛选选中</button>
+        <button class="btn ghost" id="btnPosAdd">＋ 新增岗位</button>
+      </div>
+    </div>
+
+    <div class="pos-filter">
+      <label class="filter-pill on" data-filter="all">全部 <span class="cnt" id="fcntAll">0</span></label>
+      <label class="filter-pill" data-filter="enabled">已启用 <span class="cnt" id="fcntEnabled">0</span></label>
+      <label class="filter-pill" data-filter="compare">参与对比 <span class="cnt" id="fcntCompare">0</span></label>
+      <label class="filter-pill" data-filter="withJd">已维护 JD <span class="cnt" id="fcntJd">0</span></label>
+      <label class="filter-pill" data-filter="noJd">缺 JD <span class="cnt warn" id="fcntNoJd">0</span></label>
+      <span class="spacer"></span>
+      <input type="text" id="posSearch" placeholder="搜索岗位名 / ID / 关键词" class="pos-search">
+    </div>
+
+    <div class="pos-grid" id="posGrid"></div>
+    <p class="empty" id="posEmpty" style="display:none">还没有岗位，点右上「＋ 新增岗位」开始。</p>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h3>共享 JD（按分组）</h3>
+      <button class="btn tiny ghost" id="btnAddShared2">＋ 新增分组 JD</button>
+    </div>
+    <p class="hint" style="margin:0 0 12px">未填专属 JD 的岗位会自动用同分组的共享 JD 评分。共享 JD 通常写「通用基础要求」，专属 JD 写「硬性技能 / 加分项」。</p>
+    <div id="sharedJdList2"></div>
+  </div>
+</section>
+
+<section class="panel" id="tab-run">
+  <div class="card">
+    <div class="card-head"><h3>运行状态</h3><span class="hint" id="runPhaseLabel">未开始</span></div>
+    <div class="phase-row" id="phaseRow">
+      <div class="phase" data-phase="init"><span>0</span>初始化</div>
+      <div class="phase" data-phase="scan"><span>1</span>遍历未读会话</div>
+      <div class="phase" data-phase="cache"><span>2</span>更新 JD 缓存</div>
+      <div class="phase" data-phase="log"><span>3</span>写入运行日志</div>
+      <div class="phase" data-phase="report"><span>4</span>生成并推送报告</div>
+    </div>
+    <div class="cap-row">
+      <label for="runCap">本次最多清理</label>
+      <input id="runCap" type="number" min="0" step="1" value="0">
+      <span>条未读会话</span>
+      <span class="hint" id="runCapHint">0 = 不限制；试跑填 10，处理完 10 条就自动收尾出报告，剩下的留到下次</span>
+    </div>
+    <div class="cap-row">
+      <label for="runTargetPos">本次目标岗位</label>
+      <select id="runTargetPos" style="width:auto;min-width:200px"></select>
+      <button class="btn tiny ghost" id="btnNavChat">回到消息列表页</button>
+      <span class="hint">流程：先在 Boss 页面手动选岗位并点「未读」，这里选同一个岗位，再点「开始运行」。选了目标岗位后，清单里其他岗位的会话会自动跳过。</span>
+    </div>
+    <div class="budget" id="budget">
+      <div><label>建模请求（本轮）</label><b id="bgReq">0 / 500</b><div class="bar"><i id="bgReqBar"></i></div></div>
+      <div><label>打开页面（本轮）</label><b id="bgPage">0 / 20</b><div class="bar"><i id="bgPageBar"></i></div></div>
+      <div><label>处理进度</label><b id="bgDone">0</b><div class="bar"><i id="bgDoneBar"></i></div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h3>安全护栏 · 实时</h3>
+      <div class="row">
+        <button class="btn tiny ghost" id="btnGuardRefresh">刷新</button>
+        <button class="btn tiny ghost" id="btnResetQuota">清零今日计数</button>
+        <button class="btn tiny ghost" id="btnClearCircuit">清除熔断</button>
+      </div>
+    </div>
+    <div class="guard-grid">
+      <div class="gauge" id="gDaily">
+        <div class="gauge-head"><span>今日外发</span><b id="gDailyText">0 / 60</b></div>
+        <div class="bar"><i id="gDailyBar"></i></div>
+        <p class="gauge-note">额度用尽后当轮会直接拒绝下一次「求简历 / 不合适 / 发消息」</p>
+      </div>
+      <div class="gauge" id="gHourly">
+        <div class="gauge-head"><span>本小时外发</span><b id="gHourlyText">0 / 12</b></div>
+        <div class="bar"><i id="gHourlyBar"></i></div>
+        <p class="gauge-note">用于把行为密度压在正常人工操作量级</p>
+      </div>
+      <div class="gauge" id="gWindow">
+        <div class="gauge-head"><span>允许运行时段</span><b id="gWindowText">08:30 ~ 22:00</b></div>
+        <div class="bar"><i id="gWindowBar"></i></div>
+        <p class="gauge-note" id="gWindowNote">当前在允许时段内</p>
+      </div>
+      <div class="gauge" id="gFail">
+        <div class="gauge-head"><span>连续失败</span><b id="gFailText">0 / 3</b></div>
+        <div class="bar"><i id="gFailBar"></i></div>
+        <p class="gauge-note">达到阈值自动中断本轮（通常意味着选择器失效）</p>
+      </div>
+    </div>
+    <div class="guard-state" id="guardState"></div>
+    <p class="hint" id="guardHint" style="margin-top:12px"></p>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <div class="card-head"><h3>实时日志</h3><button class="btn tiny ghost" id="btnClearLog">清空</button></div>
+      <div class="console" id="console"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h3>本次统计</h3><span class="hint">实时</span></div>
+      <div class="mini-stats" id="miniStats"></div>
+    </div>
+  </div>
+</section>
+
+<section class="panel" id="tab-report">
+  <div class="card report-card">
+    <div class="card-head">
+      <div>
+        <h3>运行报告</h3>
+        <p class="hint" style="margin:4px 0 0">左侧选择日期，下方可视化主视图 + 折叠里的原始 markdown。</p>
+      </div>
+      <div class="row">
+        <select id="reportSelect"></select>
+        <button class="btn tiny ghost" id="btnLoadReport">刷新</button>
+        <button class="btn tiny ghost" id="btnOpenHtmlNew" title="新窗口打开可视化报告">↗ 新窗口</button>
+        <button class="btn tiny ghost" id="btnCopyReport">复制文本</button>
+      </div>
+    </div>
+
+    <!-- 主视图：扁平可视化（iframe 渲染 buildHtmlReport） -->
+    <div class="report-frame-wrap">
+      <iframe id="htmlReportFrame" title="可视化报告"></iframe>
+    </div>
+
+    <!-- 折叠：原始 markdown 文本（IM 推送用原文） -->
+    <details class="report-md-collapse">
+      <summary>查看原始 markdown 文本 <span class="hint">（Webhook 推送到 IM 用此格式）</span></summary>
+      <div class="report-body" id="reportBody"><p class="empty">点击上方「刷新」加载</p></div>
+    </details>
+  </div>
+</section>
+
+<section class="panel" id="tab-config">
+  <div class="grid2">
+    <div class="card">
+      <div class="card-head"><h3>专用 Chrome</h3><span class="hint">与主浏览器完全隔离</span></div>
+      <div class="form">
+        <label>Chrome / Edge 路径<input id="cfgChromePath"></label>
+        <label>CDP 调试端口<input id="cfgPort" type="number"></label>
+        <label>专用 profile 目录<input id="cfgUserDataDir" placeholder="留空则用 data/chrome-profile"></label>
+        <label>消息页地址<input id="cfgChatUrl" placeholder="https://www.zhipin.com/web/chat/index"></label>
+        <label class="check"><input type="checkbox" id="cfgAutoGoto"> 不在消息列表页时自动导航过去</label>
+        <p class="hint">已经在消息列表页时<b>不会</b>重新导航，以免冲掉你手动选好的岗位筛选和「未读」过滤。地址请填列表页 index。</p>
+      </div>
+      <button class="btn ghost" id="btnDetectChrome">自动探测路径</button>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>大模型（可选）</h3><span class="hint">评分已本地化，不配也能全自动运行</span></div>
+      <div class="notebar" style="margin:0 0 12px">简历评分与对话阶段判断已改为<b>内置规则引擎</b>（采用 resume-analyzer 的口径：一票否决 → 7 维选级 → 加权）。<b>不需要 API Key，离线可用</b>。这里只在你还想接入模型做二次校验时才填。</div>
+      <div class="form">
+        <label class="check"><input type="checkbox" id="cfgLlmEnabled"> 启用 LLM（仅用于连通性测试，不参与评分）</label>
+        <label>接口地址（OpenAI 兼容）<input id="cfgLlmBase"></label>
+        <label>API Key<input id="cfgLlmKey" type="password" placeholder="sk-..."></label>
+        <label>模型名<input id="cfgLlmModel"></label>
+        <label>超时（毫秒）<input id="cfgLlmTimeout" type="number"></label>
+      </div>
+      <button class="btn ghost" id="btnTestLlm">测试连通性</button>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <div class="card-head"><h3>行为节流护栏</h3><span class="hint">代码强约束，超限直接拒绝执行</span></div>
+      <div class="form two">
+        <label>每日外发上限（次）<input id="cfgOutDaily" type="number"></label>
+        <label>每小时外发上限（次）<input id="cfgOutHourly" type="number"></label>
+        <label>两次外发最小间隔（秒）<input id="cfgOutGap" type="number"></label>
+        <label>连续失败中断阈值<input id="cfgMaxConsecFail" type="number"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="cfgWhEnabled"> 仅在允许时段运行</label>
+      <div class="form two">
+        <label>开始时间<input id="cfgWhStart" placeholder="08:30"></label>
+        <label>结束时间<input id="cfgWhEnd" placeholder="22:00"></label>
+      </div>
+      <div class="days" id="cfgWhDays"></div>
+      <p class="hint" style="margin:8px 0 0">「外发」= 点求简历 + 点不合适 + 发消息。最小间隔是硬下限，不受拟真随机影响。</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>拟真交互引擎</h3><span class="hint">真人运动学与打字节奏</span></div>
+      <label class="check"><input type="checkbox" id="cfgHzEnabled"> 启用拟真交互（关闭后将退回固定区间随机）</label>
+      <div class="form">
+        <label>行为画像
+          <select id="cfgHzProfile"></select>
+        </label>
+        <label>走神概率（0~1，留空用画像默认）<input id="cfgHzDistract" type="number" step="0.01" min="0" max="1" placeholder="画像默认"></label>
+      </div>
+      <p class="hint" id="hzProfileDesc" style="margin:4px 0 10px"></p>
+      <button class="btn ghost" id="btnHzPreview">预览节奏</button>
+      <div class="hz-preview" id="hzPreview"></div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <div class="card-head"><h3>运行预算</h3><span class="hint">防止单轮跑飞</span></div>
+      <div class="form two">
+        <label>单次运行请求上限<input id="cfgMaxReq" type="number"></label>
+        <label>单次运行页面上限<input id="cfgMaxPage" type="number"></label>
+        <label>单次最多处理未读（条）<input id="cfgMaxConv" type="number" min="0" placeholder="0 = 不限制"></label>
+        <label>整体超时（分钟）<input id="cfgMaxMin" type="number"></label>
+        <label>单条消息超时（毫秒）<input id="cfgPerMsg" type="number"></label>
+        <label>失败重试次数<input id="cfgRetry" type="number"></label>
+        <label>熔断冷却（小时）<input id="cfgCbHours" type="number"></label>
+      </div>
+      <p class="hint" style="margin:8px 0 0">本轮已处理结果实时落盘，超时或中断后直接再点「开始运行」即可续做，不会重复处理。「单次最多处理未读」填 0 表示清空全部未读；填 10 就只处理 10 条后收尾，剩余未读不会被点开、也不会被误标已读。</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>评分与动作</h3><span class="hint">本地规则引擎 + 自动动作开关</span></div>
+      <div class="form two">
+        <label>A 级分数线（技能标准 90）<input id="cfgThA" type="number"></label>
+        <label>B 级分数线（技能标准 70）<input id="cfgThB" type="number"></label>
+        <label>C 级分数线（技能标准 50）<input id="cfgThC" type="number"></label>
+      </div>
+      <p class="hint" style="margin:0 0 8px">评分由本地规则引擎给出：<b>一票否决 → 7 维先选等级（A100/B85/C70/D50/E0）→ 加权求和</b>，与 resume-analyzer 口径一致。等级映射为固定规则不可改；分数线可在此微调，<b>技能标准值是 90 / 70 / 50</b>，当前配置略严一些。</p>
+      <div class="form">
+        <label class="check"><input type="checkbox" id="cfgDryRun"> 试运行（只判断不点击，强烈建议首次开启）</label>
+        <label class="check"><input type="checkbox" id="cfgAutoReq"> 自动点击「求简历」</label>
+        <label class="check"><input type="checkbox" id="cfgAutoRej"> 自动点击「不合适」</label>
+        <label class="check"><input type="checkbox" id="cfgAutoCall"> 自动发送感谢话术</label>
+        <label class="check"><input type="checkbox" id="cfgReadResumeOnChat"> 沟通中的会话也读取在线简历筛选</label>
+        <label class="check"><input type="checkbox" id="cfgAutoActOnChat"> 沟通中的会话也自动执行动作（求简历 / 不合适）</label>
+      </div>
+      <p class="hint" style="margin:8px 0 0">「沟通中」= 我方此前已有动作或多轮往来。默认<b>照常看简历、但不自动点按钮</b>——对方已在沟通中，贸然点「不合适」不合常理；需要放开就勾选第二项。</p>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h3>通知</h3><span class="hint">长报告自动按平台限制分片</span></div>
+    <div class="form two">
+      <label>Webhook 地址<input id="cfgWebhook" placeholder="留空则仅保存到本地 reports/"></label>
+      <label>渠道
+        <select id="cfgChannel">
+          <option value="generic">通用 {"text": ...}</option>
+          <option value="wecom">企业微信机器人</option>
+          <option value="dingtalk">钉钉机器人</option>
+          <option value="feishu">飞书机器人</option>
+        </select>
+      </label>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h3>话术</h3></div>
+    <div class="form">
+      <label>收到附件简历后回复<textarea id="cfgScriptReceived" rows="2"></textarea></label>
+      <label>请求简历话术 <span class="hint">（A/B 级：先发这段文字，等待下方毫秒数后再点「求简历」按钮；留空则直接点按钮）</span><textarea id="cfgScriptRequest" rows="2"></textarea></label>
+      <label>约面话术<textarea id="cfgScriptAsk" rows="2"></textarea></label>
+      <label>发话术后等待（毫秒，再点「求简历」）<input type="number" id="cfgReqDelay" min="0" step="100"></label>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h3>页面选择器</h3><span class="hint">Boss 前端改版后在这里校准</span></div>
+    <p class="hint" style="margin:0 0 12px">先用「自检」跑一遍，命中 0 个的选择器就是需要校准的那一条。</p>
+    <textarea id="cfgSelectors" rows="14" class="mono"></textarea>
+    <div class="row" style="margin-top:12px">
+      <button class="btn ghost" id="btnSaveSelectors">保存选择器</button>
+      <span class="hint" id="selHint"></span>
+    </div>
+  </div>
+
+  <div class="card sticky-actions">
+    <button class="btn primary" id="btnSaveConfig">保存全部配置</button>
+    <button class="btn ghost" id="btnDiagnose">运行自检</button>
+    <span class="hint" id="cfgHint"></span>
+  </div>
+
+  <div class="card" id="diagCard" style="display:none">
+    <div class="card-head"><h3>自检结果</h3></div>
+    <div id="diagBody"></div>
+  </div>
+</section>
+
+</main>
+
+<!-- 岗位编辑抽屉（必须放在 app.js 之前，否则脚本执行时取不到 DOM） -->
+<div class="drawer-mask" id="posDrawerMask"></div>
+<aside class="drawer" id="posDrawer">
+  <div class="drawer-head">
+    <div>
+      <h3 id="posDrawerTitle">编辑岗位</h3>
+      <p class="hint" id="posDrawerSub">改完保存立刻生效，下次运行就是新参数。</p>
+    </div>
+    <button class="btn tiny ghost" id="btnPosDrawerClose">×</button>
+  </div>
+  <div class="drawer-body">
+    <div class="form two">
+      <label>岗位 ID<input id="pdJobId" placeholder="如：ai-cv"></label>
+      <label>岗位名称<input id="pdJobName" placeholder="如：AI研发工程师（CV方向）"></label>
+      <label>分组<input id="pdGroup" placeholder="如：AI研发工程师"></label>
+      <label>状态<label class="check" style="margin-top:6px"><input type="checkbox" id="pdEnabled"> 启用此岗位的简历筛选</label></label>
+    </div>
+
+    <label style="display:block;margin:14px 0 0">
+      <span style="display:block;font-size:12.5px;color:var(--text-2);margin-bottom:5px">关键词（用于快速筛选候选人与简历命中。回车 / 逗号新增，× 删除）</span>
+      <div class="chip-input" id="pdKeywordBox">
+        <span class="chip-input-list" id="pdKeywordList"></span>
+        <input id="pdKeywordInput" placeholder="输入关键词后回车…">
+      </div>
+    </label>
+
+    <label style="display:block;margin:14px 0 0">
+      <span style="display:block;font-size:12.5px;color:var(--text-2);margin-bottom:5px">岗位类型（决定评分口径：技术岗看技术栈与源码深度，销售岗看大客户运作与业绩规模）</span>
+      <select id="pdJobType">
+        <option value="tech">技术 / 研发</option>
+        <option value="sales">销售 / 商务</option>
+        <option value="marketing">市场 / 运营</option>
+        <option value="general">通用 / 职能</option>
+      </select>
+    </label>
+
+    <fieldset class="kw-field">
+      <legend>关键词契合度（简历命中的岗位关键词占比）</legend>
+      <p class="hint" style="margin:0 0 2px">命中率达到门槛就按比例给总分加分；同时不再因「管理经验年限」不足而压分，总年限达到 JD 要求 60% 时也不再按年限一票否决。<b>学历、造假、方向完全不对仍然直接否决</b>，自定义否决规则也不受此影响。</p>
+      <div class="slider-row">
+        <div class="slider-head"><span>加分门槛</span><b id="pdKwGateVal">40%</b></div>
+        <input type="range" class="slider" id="pdKwGate" min="0" max="100" step="5" value="40">
+      </div>
+      <div class="slider-row">
+        <div class="slider-head"><span>加分上限</span><b id="pdKwBonusVal">15 分</b></div>
+        <input type="range" class="slider" id="pdKwBonus" min="0" max="30" step="1" value="15">
+      </div>
+      <div class="slider-row">
+        <div class="slider-head"><span>扣分上限（未达门槛时按缺口比例扣）</span><b id="pdKwPenaltyVal">25 分</b></div>
+        <input type="range" class="slider" id="pdKwPenalty" min="0" max="40" step="1" value="25">
+      </div>
+      <div class="slider-row">
+        <div class="slider-head"><span>领域下限（低于此契合度最高只到 B，不给 A）</span><b id="pdKwFloorVal">25%</b></div>
+        <input type="range" class="slider" id="pdKwFloor" min="0" max="60" step="5" value="25">
+      </div>
+      <label class="check" style="margin-top:8px">
+        <input type="checkbox" id="pdIndustryVeto"> <b>行业一票否决</b>：岗位关键词<b>一个都没命中</b>时直接淘汰（适合销售等吃垂直行业的岗位）
+      </label>
+      <p class="hint" style="margin:2px 0 0">判据用上方手填的岗位关键词（即你的行业画像），不用自动识别的行业词，避免误放/误杀。关键词写在同一个格子里用「|」分隔同义词，例如「教育行业|高校|K12」。岗位没配关键词时不生效。</p>
+      <p class="hint" id="pdKwPreview" style="margin:2px 0 0"></p>
+    </fieldset>
+
+    <label style="display:block;margin:14px 0 0">
+      <span style="display:block;font-size:12.5px;color:var(--text-2);margin-bottom:5px">岗位专属 JD（留空则使用分组共享 JD）</span>
+      <textarea id="pdJd" rows="6" placeholder="硬性要求、技术栈、经验年限、关键项目…"></textarea>
+    </label>
+
+    <label style="display:block;margin:14px 0 0">
+      <span style="display:block;font-size:12.5px;color:var(--text-2);margin-bottom:5px">一票否决规则（每行一条；默认「必须有」，用 <code>-</code> 或「排除：」开头表示出现即否决；<code>#</code> 开头为注释）</span>
+      <textarea id="pdVetoRules" rows="4" placeholder="必须有：ToB 销售|大客户&#10;排除：外包|驻场|实习&#10;# 这些规则优先于关键词加分，命中直接否决"></textarea>
+      <span class="hint" style="display:block;margin-top:4px">多个词用 <code>|</code> 或 <code>、</code> 分隔，任一命中即算该条命中。留空表示不额外否决。</span>
+    </label>
+
+    <fieldset style="border:1px solid var(--line);border-radius:9px;padding:12px 14px;margin:14px 0 0">
+      <legend style="padding:0 6px;font-size:12.5px;color:var(--text-2)">横向对比</legend>
+      <label class="check"><input type="checkbox" id="pdCompare"> 参与第二轮「跨岗位」横向对比</label>
+      <p class="hint" style="margin:6px 0 8px">开启后，当候选人第一轮评为 C 级且本岗位分数不达标时，会按目标岗位重评并推荐分数最高的去向（仅推荐评分 ≥ B 阈值的岗位）。</p>
+      <label>对比目标岗位（按住 Ctrl/⌘ 多选）</label>
+      <select id="pdCompareTargets" multiple size="4"></select>
+    </fieldset>
+
+    <div id="pdHistory" style="display:none;margin-top:14px">
+      <h4 style="font-size:13px;font-weight:500;margin:0 0 8px">最近 7 天历史</h4>
+      <div id="pdHistoryBody"></div>
+    </div>
+  </div>
+  <div class="drawer-foot">
+    <button class="btn ghost" id="btnPosDrawerCancel">取消</button>
+    <button class="btn danger" id="btnPosDrawerDelete">删除岗位</button>
+    <span class="spacer"></span>
+    <button class="btn primary" id="btnPosDrawerSave">保存</button>
+  </div>
+</aside>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script src="app.js"></script>
+
+</body>
+</html>

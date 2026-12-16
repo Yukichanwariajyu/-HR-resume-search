@@ -1,0 +1,98 @@
+{
+  "profile": {
+    "label": "专用招聘 profile",
+    "chromePath": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "userDataDir": "./data/chrome-profile",
+    "cdpPort": 9222,
+    "chatUrl": "https://www.zhipin.com/web/chat/index",
+    "autoGotoChat": true,
+    "launchTimeoutMs": 30000
+  },
+  "llm": {
+    "enabled": false,
+    "baseUrl": "https://api.deepseek.com/v1",
+    "apiKey": "",
+    "model": "deepseek-chat",
+    "temperature": 0.2,
+    "timeoutMs": 60000
+  },
+  "reader": {
+    "mode": "dom",
+    "ocrEndpoint": "http://127.0.0.1:8866/ocr",
+    "ocrFallback": true
+  },
+  "guard": {
+    "maxRequestsPerRun": 500,
+    "maxPagesPerRun": 20,
+    "maxRuntimeMinutes": 90,
+    "maxConversationsPerRun": 15,
+    "perMessageTimeoutMs": 120000,
+    "maxRetries": 3,
+    "retryDelayMs": 5000,
+    "circuitBreakerCodes": [
+      31,
+      37
+    ],
+    "circuitBreakerHours": 12,
+    "maxOutboundPerDay": 60,
+    "maxOutboundPerHour": 12,
+    "minGapBetweenOutboundMs": 20000,
+    "maxConsecutiveFailures": 3,
+    "workingHours": {
+      "enabled": true,
+      "start": "08:30",
+      "end": "22:00",
+      "days": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    "actionIntervalMs": [
+      1200,
+      3000
+    ],
+    "sleepBetweenTasksMs": [
+      45000,
+      120000
+    ]
+  },
+  "humanize": {
+    "enabled": true,
+    "profile": "standard",
+    "seed": 0,
+    "distractRate": null,
+    "overrides": {}
+  },
+  "grading": {
+    "thresholds": {
+      "A": 90,
+      "B": 72,
+      "C": 55
+    },
+    "useOwnJdForPrimary": true,
+    "autoRequestResume": true,
+    "autoReject": true,
+    "autoSendThankYou": true,
+    "dryRun": false,
+    "readResumeOnChat": true,
+    "autoActOnChat": false,
+    "requestResumeDelayMs": 500
+  },
+  "notify": {
+    "webhookUrl": "",
+    "channel": "generic",
+    "timeoutMs": 10000
+  },
+  "positions": [],
+  "sharedJd": {},
+  "scripts": {
+    "received_resume": "",
+    "request_resume": "",
+    "ask_availability": ""
+  }
+}

@@ -1,0 +1,12 @@
+# Runtime, browser profile, candidate data, logs, and local configuration
+/data/
+/node_modules/
+/.env
+/.env.*
+!.env.example
+/.npmrc
+*.log
+*.tmp
+*.pid
+*.bak
+*.bak.*
