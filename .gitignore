@@ -10,3 +10,7 @@
 *.pid
 *.bak
 *.bak.*
+
+# Private migration settings and local Node runtime
+*.private.json
+/runtime/

@@ -1,22 +1,163 @@
-# Project context for recovery
+# BOSS 招聘助手 · 项目交接与换机恢复
 
-This is a Windows desktop application for assisted recruitment workflow management. The code lives in `src/`; the Electron entry point is `src/main.js`, the local service is `src/server.js`, and the browser automation and workflow are in `src/core/`. The UI is in `src/ui/`. `src/watchdog.js` and `src/cleanup.js` support long-running operation and maintenance.
+**更新于 2026-12-16**　仓库 `Yukichanwariajyu/-HR-resume-search`，分支 `main`。维护入口是本文件。开始维护前先看当前提交和工作区，下面的时间线记录过去的选择，不代表本机已登录或正在运行。
 
-## Start on another Windows computer
+## 新电脑先做这三件事
 
-1. Install Git and a current Node.js LTS release.
-2. Clone this repository and open the project folder.
-3. Run `npm install` (or use `启动.bat`, which installs dependencies on first run).
-4. Start with `npm start` or `启动.bat`.
-5. In the app configuration page, restore the LLM endpoint, API key, model, positions, job descriptions, notification settings, and other local settings. These values are intentionally not stored in this repository.
-6. Sign in to the recruitment site in the dedicated Chrome window on the new computer. Browser login profiles are local and are intentionally excluded.
-7. Run the built-in self-check and verify the selectors against the current site. Start in dry-run mode before enabling actions.
-8. To run at sign-in, use `安装-开机自启.bat` after confirming the app works. Use `卸载-开机自启.bat` to remove the scheduled task.
+1. **确认拿到正确的代码。** 旧机有两个目录。10 月的 WorkBuddy 工作区第一次上传为 `3374e75`。10 月 22 日后另有安装版，12 月 15 日的最新改动在安装版。`0a4e4e7` 补齐了 10 个源码文件和 `start-wrapper.js`。只看到首个提交，就还缺少后来的评分配置和静默启动。两个版本的 `package.json` 都写着 0.1.0，不能用它区分版本。
+2. **先验证软件，再接真实账号。** 用下面的自检检查空白环境。旧机停止本轮且不再自动启动前，别在新机发起筛选。两台机器不会共享已处理记录、配额或停止状态。
+3. **恢复本地业务设置。** 在旧机仍可用时，按[换机清单](#换机清单)保留一份独立的受保护配置。只有 Git 仓库时能恢复源码和这份交接记录，无法找回未单独保存的岗位、JD、凭据或候选人处理历史。
 
-For operating modes, health checks, watchdog behavior, cleanup, and troubleshooting, see `STABILITY.md`. For app usage and configuration fields, see `README.md`.
+### 可以直接发给新 AI 的话
 
-## Backup scope
+> 请先读 PROJECT_CONTEXT.md，再核对 Git 分支、最近提交、未提交差异和实际运行目录。按换机清单执行离线自检。告诉我上次做到哪一步、缺什么本地配置、有哪些待确认的评分口径。先恢复到看板可打开、任务空闲，保留试运行。不要代我发起真实筛选、联系候选人、拒绝候选人、上传 data 或启用自启动。有修改时同步更新交接记录，并报告验证结果和远程提交号。
 
-Git tracks the application source, package manifests, launch scripts, and documentation. The local `data/` directory contains runtime records and configuration, including candidate information and credentials; it is excluded. `node_modules/`, browser profiles, temporary files, and logs are also excluded. WorkBuddy's raw memory notes may contain candidate names and evaluations, so they remain local. This file is a sanitized technical summary for project recovery.
+### 用 Windows PowerShell 从空目录恢复
 
-A fresh clone restores the code, not local account sessions, API credentials, candidate records, or the currently running service process. Reconfigure credentials and sign in again on each computer.
+准备 Git、Node.js（本次自检使用 24.x）、Google Chrome。在线简历读取还需要 Windows PowerShell 和系统中文 OCR。已克隆过的电脑先检查当前分支、远程及本地修改，不必重复克隆。
+
+```powershell
+git clone https://github.com/Yukichanwariajyu/-HR-resume-search.git
+Set-Location -LiteralPath '.\-HR-resume-search'
+git status -sb
+git log -1 --oneline
+node tools/check-recovery.js
+```
+
+出现两行 `PASS` 后，可按下面清单先导入旧机岗位设置，或直接启动空白服务。仓库根目录下执行
+
+```powershell
+node src/launch.js --browser
+```
+
+- 浏览器看板模式使用 Node 内置模块，可先不装 Electron。需要桌面窗口再执行 `npm ci`、`npm start`。不要复制旧机 `node_modules`。图表与 Markdown 渲染还使用 CDN，断网时检查静态资源加载。
+- 保持服务窗口打开。启动日志的实际地址优先，默认 `http://127.0.0.1:39001`，端口占用可能使程序顺延。新开终端对实际地址执行 `Invoke-RestMethod http://127.0.0.1:39001/api/health`。验收时 `ok=true`、`running=false`、`fatalErrors=0`，能打开看板、岗位、评分配置、运行、报告、配置六页。
+- `--browser` 打开的是看板。处理招聘消息另需专用 Chrome。通过界面启动专用 Chrome，由本人登录。`cdpReady=true` 只说明调试端口可达，默认 9222，仍要人工确认账号、消息列表和岗位。**“启动服务”到此为止。**
+- 离线自检使用临时目录、随机回环端口和合成记录，不打开真实聊天。它覆盖服务首页结构、健康状态、去重、评分权重和 C 档分流。页面交互、Windows OCR、站点变化、真实账号和端到端动作仍要分别验证。
+
+## 换机清单
+
+### 离开旧机前
+
+- [ ] 确认最后一次编辑、实际启动脚本、任务计划与 `data` 属于哪个目录。旧机历史安装目录为 `D:\boss-recruit-agent`。若有多个副本，按实际路径和源码差异确认，切勿拿旧副本覆盖新版本。
+- [ ] 停止筛选并等到 `running=false`。若配置了 `BossRecruitAgent Silent`，切换期间先让旧机不再自动拉起。保留可回退的旧目录，直到新机验收完成。
+- [ ] 在受控的加密存储中单独保存必要的岗位和评分配置。可用下面的本地迁移工具。岗位、JD、话术、关键词也可能是内部信息，禁止把迁移文件纳入 Git 或直接发给聊天助手。
+- [ ] 记录岗位数量、岗位 ID 与名称映射、横向对比清单、启用的规则、阈值和自定义维度的最终百分比。核对最后一次已处理范围。若组织允许保留历史，另行受控备份必要的记录，遵守内部保留和访问要求。
+- [ ] 提交最新源码与交接变动。核对 `git rev-parse HEAD` 与 `git ls-remote origin refs/heads/main` 首列相等，且工作区没有遗漏待保存的修改。只做本地提交还不能在另一台电脑拉取。
+
+### 私下转移业务设置（可选）
+
+在带有 `tools/transfer-settings.js` 的仓库执行。将下例源路径替换成实际使用的配置文件，目标指向自己控制的加密盘或受保护目录。工具只读原文件，拒绝覆盖已有文件。**导出的 JSON 本身没有加密**，不要放在仓库、共享目录或聊天中。
+
+```powershell
+# 旧机，示例盘符 E 需替换
+node tools/transfer-settings.js export 'D:\boss-recruit-agent\data\config.json' 'E:\hr-settings.private.json'
+# 新机，在首次启动服务之前、仓库根目录中执行
+node tools/transfer-settings.js import 'E:\hr-settings.private.json'
+```
+
+工具只带走岗位、共享 JD、话术、维度说明、评分模型、全局门槛和部分评分参数。它排除了连接配置、登录档案、API 密钥字段、Webhook 和历史记录。自由文本可能含个人信息或凭据，转移前请自行审核。新机强制试运行、单次上限 1，关闭自动发送、求简历和拒绝。若已有 `data/config.json`，导入会停止，保留原文件，先比较再决定如何合并。
+
+| 本机内容 | 新机如何处理 |
+|---|---|
+| `data/config.json` | 系统首次启动会生成默认值。逐个核对岗位和 JD，别把内置示例当成自己的岗位。空岗位数组可能回退到示例。检查 Chrome 路径、工作时段及运行上限。 |
+| `data/ledger.json` | 保存去重和处理记录，可能含个人信息。未迁移时新机不知道哪些消息已经处理。先人工对照，别直接重跑历史会话。 |
+| `data/guard-state.json`、`data/STOP` | 涉及配额、熔断与停止状态。交接时核对剩余额度和停止原因，不通过切换机器取消限制。 |
+| `data/selectors.json`、`data/jd_cache.json` | 本地校准和缓存，按需复核。岗位可能只使用了缓存 JD，需补回正式岗位配置。 |
+| `data/chrome-profile`、`data/server.pid`、日志、截图和报告 | 登录改由本人重新完成。不要复制旧 PID，不把候选人资料、浏览器档案、原始 WorkBuddy 记忆存进 Git。 |
+| `runtime/node.exe`、任务计划、桌面快捷方式、WorkBuddy 专家注册 | 安装环境独有，克隆不自动恢复。先用系统 Node 前台启动。旧版静默入口要求仓库内有 `runtime/node.exe`，切勿照抄旧机盘符。 |
+
+### 新机验收与回退
+
+1. 不配置外部推送。检查试运行开启、自动动作关闭、单次上限 1。旧模板曾设 `dryRun=false`，旧配置优先于默认值，不能仅根据源码判断。不要先恢复定时运行。
+2. 在岗位页核对清单、JD 和对比范围。在评分配置页检查三个分组、七个内置维度、自定义维度、全局与岗位门槛。用一个虚构样例复核权重。检查页面自检中的中文 OCR 项和站点选择器。
+3. 仅在本人同意并确认可测试的会话范围后，才考虑试运行一条。**试运行会打开会话，可能改变未读状态、保存处理记录，并且已配置的 Webhook 可能收到报告。** 真实模式的预筛分支并非全部在试运行中执行。不能将试运行等同全链路验证。
+4. 对照页面与报告，人工确认没有意外对外操作、误匹配或遗漏。需要回退时先停新机，核对这段时间已发生的动作，再恢复旧机。切换代码版本不会撤销外部操作。确认运行稳定后，再按本人偏好配置静默启动。
+
+## 历史对话与需求演变
+
+以下是从旧工作区 `.workbuddy/memory` 的七份日期笔记和 12 月 16 日交接对话提炼出的需求摘要。历史对话并不完整，未保留逐字聊天、候选人案例、个人评价、真实岗位文本和登录信息。旧笔记的待确认项以后续实际选择为准。
+
+| 日期 | 当时提出的问题 | 结论与对后续工作的影响 |
+|---|---|---|
+| 2026-10-14 | 从招聘 SOP 评审开始。最初考虑半自动桌面工具，随后明确保留简历评分、跨岗位比较和自动动作。希望用图形界面操作。 | 做成 Windows 应用，共用本地 HTTP 服务。取消独立台账页，保留底层去重。岗位页负责 JD 和发起筛选，报告与看板统一视觉。 |
+| 10-15 | 服务偶尔打不开、报告显示 JSON、配置页和岗位页重复，且评分依赖模型。 | 增加健康检查和可选看门狗，后来改为按需启动。岗位维护收口到岗位页。简历分析方法落到本地规则，阶段判断也本地化，启动不要求安装原技能或填写密钥。 |
+| 10-18 | 打开服务后仍不能工作。 | 查出前端服务和招聘站点登录是两件事。专用 Chrome 需要独立启动，登录过期由用户重新完成。 |
+| 10-21 | 技术类词表不适合销售、市场等岗位。首次试跑还出现重载、浏览器退出。 | 加入岗位类型、关键词调节、否决规则和单次上限。改为用户在站点手动选岗和未读，尽量保留当前位置，仅处理指定清单。 |
+| 10-22 | 简历正文读不到或只读一屏，界面卡住，停止后找不到恢复入口。已有对话也被重复处理，部分评价不符合业务直觉。 | 改成多屏异步 OCR、先检查我方历史、三态运行按钮。先发话术再请求简历，补充 A/B 清单。明确关键词希望以加分为主，行业规则按开关判断。安装到 D 盘，曾制作本地安装包和 WorkBuddy 专家。 |
+| 11-18 | 用户需要重新启动招聘助手。 | 在安装目录启动服务和专用 Chrome，检查首页、健康状态、CDP 与空闲状态。此操作没有开始筛选。 |
+| 12-15 | 希望登录后静默常驻，避免看门狗弹窗。增加全局与单岗门槛，允许调整大类和维度，直观看见自定义权重。 | 采用独立启动脚本。经过多轮确认，以两层权重、可停用内置维度、可增减自定义维度、岗位抽屉四分区、动态冰山图为最终方案。最后一轮修复小权重标签被隐藏的问题。 |
+| 12-16 | 换电脑仍能继续开发，保留上下文，避免反复上传整个文件夹。 | 以可阅读的 Git 源码和此文档交接，按变更提交，私密运行数据另行迁移。初次 Git 备份来自更早的工作区，因此本轮单独保留安装版源码差异。 |
+
+## 业务流程和设计依据
+
+### 一次运行经过哪些判断
+
+1. **先选范围。** 在站点手动选岗位、筛未读，再在助手岗位页核对本轮范围。`guard.maxConversationsPerRun` 设 1 便于试跑，0 表示不按条数限制。站点未读徽标全部失效时，代码会退回到整张当前清单，日志出现该提示应先停止核对。岗位名先去空白和竖线再比对，还会尝试包含匹配，相似岗位容易混淆。
+2. **先去重，再打开会话。** `pipeline.js` 在单轮用 `skipKeys` 避免重复点开。跨轮由 `store.js` 用会话标识和最后消息预览匹配成功记录。预览变化可能重进，重名、空预览及换机缺台账都需要注意。不要清空台账来排查重复点击。
+3. **区分附件和新对话。** `classifyStage` 区分初次、已收附件、沟通中和不确定。附件路径按开关处理感谢话术，先于全新未读检查。其他路径还要核对是否已有我方发言，有则跳过。沟通中即使允许读简历也仍受此检查约束。未配置或不在清单内的岗位走跳过分支。
+4. **读取与评分。** 在线简历正文可能绘制在 Canvas 上，DOM 文字不足以还原履历。`browser.js` 控制面板，`ocr.js` 调用 `ocr.ps1` 分屏识别和拼接，再由 `resume.js` 组织评分。读取失败时先排查图片和 OCR 完整性，不以缺字段直接认定不合格。真实模式开启硬门槛后可能先做局部预筛，跳槽频率依赖全文。
+5. **首轮用投递岗。** JD 的优先级为岗位专属文本、分组与岗位 ID 对应的缓存、共享 JD。阈值默认 A/B/C 下限依次 90、72、55，以实际配置为准。`decide` 将否决或 D 映射到拒绝分支、A/B 映射到求简历，C 才做跨岗比较，推荐达 A/B 时进推荐列表，其余进人工复核。这里描述代码分支。是否真实执行还要看试运行、动作开关和护栏。高影响决定应由 HR 复核。
+6. **报告与中止。** 看板和报告基于本地记录，报告可选推送。运行按钮在开始、停止、继续间切换。“停止中”要等本轮退出，**“继续运行”会解除停止并启动新一轮**。只想检查状态时不要点击继续。
+
+### 最近一次评分设计
+
+| 配置 | 当前实现与设计原因 |
+|---|---|
+| 岗位类型 | 技术、销售、市场、通用分开取信号词，避免所有岗位都按技术岗评分。 |
+| 硬门槛 | 全局打开时整套覆盖岗位，岗位抽屉显示当前生效值并禁用编辑，保存不应覆盖原岗位规则。关闭后回到每个岗位自身配置。学历、年限区间、院校标签、跳槽频率等依赖辨识完整度。性别选项存在于历史实现，真实角标未充分验证，保持不限，不据此自动排除。 |
+| 三个大类 | 基础情况 20%，专业情况 50%，潜力 30%。默认内置维度依次为基础、技能、经历、项目、学习、沟通、抗压，最终权重分别为 20、15、17.5、17.5、10.5、9、10.5%。说明文字只辅助理解。 |
+| 自定义维度 | 事实型使用关键词，特质型看行为证据，降低自我描述的干扰。仅作软性参考。停用后份额由同组启用项重新分配。修改评分配置后两次历史结果不宜直接比较。 |
+| 真实权重 | 大类归一化权重 × 本项份额 ÷ 该类全部启用份额。例如潜力 30%，原份额 100，新增 10 时最终约 2.7%，新增 50 时为 10%。小色带有最低高度，实际数值以最终百分比为准。 |
+| 外部服务 | 评分和阶段判断走本地规则。岗位页的关键词建议可调用外部模型，可能发送岗位和 JD。未获授权不要调用。报告推送单独检查 Webhook。 |
+
+### 代码定位
+
+| 想改什么 | 优先查看 | 回归检查 |
+|---|---|---|
+| 启动、单实例、端口、服务退出 | `src/launch.js`、`src/main.js`、`start-wrapper.js` | 浏览器模式能前台启动，空闲时无筛选，退出后可重启 |
+| 配置与看板 API | `src/server.js`、`src/core/store.js` | `getConfig/saveConfig` 和前端回填往返一致，`scoringConfig` 按整个结构替换，保存要带齐分组 |
+| 运行顺序、去重、停止 | `src/core/pipeline.js`、`guard.js`、`store.js` | 旧消息跳过，新预览仍可处理，切换状态不反复启动 |
+| 浏览器与 OCR | `src/core/browser.js`、`cdp.js`、`selectors.js`、`ocr.js`、`ocr.ps1` | 先检查站点登录与页面结构，多屏包含首尾，超时不会卡住健康接口 |
+| 评分与推荐 | `src/core/resume.js`、`resume-rubric.js` | `resolveScoring` 结果与页面一致，`resolveHardFilter` 覆盖准确，C 档分流正确 |
+| 报告与视觉 | `src/core/report.js`、`src/ui/index.html`、`app.js`、`styles.css` | 检查六页、岗位四分区、冰山图小权重、看板和报告显示一致 |
+
+## 遇到过的问题和处理办法
+
+| 现象 | 已知原因与排查顺序 |
+|---|---|
+| 看板打不开，或改过代码却还是旧页面 | 看实际启动目录、监听端口、`/api/health` 的 PID 与启动时间，再核对文件版本。历史上发生过残留 PID、旧服务占用端口、C 与 D 盘版本不同。先确认进程归属，避免误关其他服务。 |
+| 看板正常，站点却显示未登录 | 专用 Chrome 和看板是两个进程。先核对 `cdpReady` 和专用窗口的实际页面。历史上既有站点选择器失效，也有登录真的过期。看到登录页由本人重新登录，勿把浏览器凭据打包。 |
+| 消息页反复重载或重复点同一人 | 过去既出现站点页面变化，也有预览去重时机不当。先看是否重复导航、列表标记、岗位匹配、单轮跳过集合与成功记录。看到站点风险提示先停止运行。 |
+| OCR 只读一屏，或者点开始后看似卡死 | 核实滚动的是简历面板，正文已渲染，分屏有进展。曾因同步调用 PowerShell 阻塞 Node 事件循环。保持异步处理和超时，检查健康接口在长任务中可响应。 |
+| 报告页显示 JSON | 曾把 `/api/report-html-data` 响应直接写入 HTML 文件。生成 HTML 需要取返回体的 `html` 字段。遇到旧报告先保留原件。 |
+| 找不到解除停止 | 检查运行页按钮和 `/api/guard`。先查明停止原因，确认后再继续。不要为恢复按钮随意重置配额或清空状态。 |
+| 自定义维度似乎没有权重 | 先拿同一配置对比 `resolveScoring` 和页面的最终百分比。历史原因是小色带文字隐藏、卡片没显示百分比，最后一轮只改了展示。 |
+| 登录启动后一闪即退或频繁弹窗 | 历史方案由任务计划调用独立入口，子进程脱离启动控制台。优先前台验证，再检查任务的实际路径、工作目录、Node 路径。`STABILITY.md` 中的看门狗是可选旧方案。 |
+| Git 提示缺少 less 或终端找不到 git | 曾使用应用自带 Git，普通 PowerShell 未必有同一 PATH。可用 `git --no-pager log -1 --oneline` 排除分页问题。新设备重新授权。不要粘贴令牌到聊天、命令行参数或仓库。 |
+
+## 用户偏好与交接约定
+
+- 使用中文，先给结论和实测结果，再说明原因。操作尽量一次完成，涉及用户确认时说清在哪个窗口、会看到什么、怎么判断成功。示例不使用真实个人资料。
+- 需求有取舍时，用结构化对比说明影响。用户曾明确要求先查原因再改。对改变业务口径、外发行为和真实账号操作的改动，先讲清现状与影响。历史上对单次操作的同意不能沿用到下一次运行。
+- 岗位、JD 和规则偏好可视化维护。看板与报告统一低饱和、留白、圆角和扁平图表。密集配置按任务分区，长说明折叠，保存入口易找。最终权重应直接可见，不靠悬停猜测。
+- 启动服务与启动筛选分开。偏好安静的登录启动，避免反复弹窗。先验证前台模式，再决定是否恢复常驻。
+- 按 Git 变更提交源码和关键上下文，保留历史。用户不希望每次重新上传文件夹或压缩包。尚无自动同步，必须有明确的提交和成功推送记录。
+
+## 当前进度与下一步
+
+**接手位置**　12 月 15 日最后一项已实现的需求是自定义维度在冰山图和卡片显示真实权重。当天笔记记录了单元检查和界面验证，原临时测试没有随仓库保留。本次新增的 `tools/check-recovery.js` 独立验证部分行为。旧机历史测试不能替代新设备验收。
+
+| 优先级 | 待办与验收方法 | 状态 |
+|---|---|---|
+| P0 | 从新副本跑自检，迁移私密配置，核对岗位数、权重与去重历史，保持单机工作。确认旧目录不再被当作唯一开发源。 | 新设备待验收 |
+| P1 | **确认关键词口径**。10 月 22 日希望关键词只加分。当前 `keywordPenalty` 和 `kwPenalty` 仍可扣分，`belowFloor` 分支会把达到 A 的分数调到 A 下限减 1，提示却称封顶 C。用虚构的零命中、部分命中、刚好达标样例对照分数、等级和文案，确认规则后再改。行业否决为独立开关。 | 代码与意图有差异 |
+| P1 | **确认跨岗范围**。页面保存 `compareTargets`，但 `roundTwo` 当前只看 `inComparison` 和不同 `jobId`。`scoreMultiple` 也未传入单岗硬门槛。准备三个虚构岗位，设置一个指定目标及一个未指定目标，核对推荐名单和业务预期。 | 待定，未改业务逻辑 |
+| P1 | **检查未读降级与试运行副作用**。未读徽标失效时会取全列表。核实是否改为暂停并提示。用模拟会话检查试跑记录是否影响正式轮次，核实 Webhook 和报告内容。 | 待验证 |
+| P2 | 复核旧 README 说明、模板默认值与当前界面，补充自动化回归用例。检验权重组为空、停用全部维度和岗位重命名时的数据一致性。 | 后续维护建议 |
+
+## 每次更新时留下这几行
+
+记录日期、用户目标、最后确认的行为、改动模块和原因、已做的验证、未验证或需用户决定的事项、下一步。修改配置结构时另记默认值和旧配置如何迁移。将这份记录和对应源码一起提交，按实际文件暂存，查看 `git diff --cached --stat` 及内容后再推送。不要在此记录真实候选人、企业内部联系方式、令牌或逐字私密聊天。
+
+需要更多操作说明时读 [README.md](README.md)，排查可选看门狗时读 [STABILITY.md](STABILITY.md)。发现历史文档、当时的用户意图和当前程序行为不一致，分别写明，先用隔离样例复现。
