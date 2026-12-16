@@ -542,6 +542,11 @@
       <label>状态<label class="check" style="margin-top:6px"><input type="checkbox" id="pdEnabled"> 启用此岗位的简历筛选</label></label>
     </div>
 
+    <label style="display:block;margin:14px 0 0">
+      <span style="display:block;font-size:12.5px;color:var(--text-2);margin-bottom:5px">岗位专属 JD（留空则使用分组共享 JD）</span>
+      <textarea id="pdJd" rows="6" placeholder="硬性要求、技术栈、经验年限、关键项目…"></textarea>
+    </label>
+
     <div style="display:block;margin:14px 0 0">
       <span style="display:block;font-size:12.5px;color:var(--text-2);margin-bottom:5px">关键词（用于快速筛选候选人与简历命中。回车 / 逗号新增，× 删除）</span>
       <div class="chip-input" id="pdKeywordBox">
@@ -602,11 +607,6 @@
       <p class="hint" style="margin:6px 0 0">判据用上方手填的岗位关键词（即你的行业画像），不用自动识别的行业词，避免误放/误杀。关键词写在同一个格子里用「|」分隔同义词，例如「教育行业|高校|K12」。岗位没配关键词时不生效。</p></details>
       <p class="hint" id="pdKwPreview" style="margin:2px 0 0"></p>
     </fieldset>
-
-    <label style="display:block;margin:14px 0 0">
-      <span style="display:block;font-size:12.5px;color:var(--text-2);margin-bottom:5px">岗位专属 JD（留空则使用分组共享 JD）</span>
-      <textarea id="pdJd" rows="6" placeholder="硬性要求、技术栈、经验年限、关键项目…"></textarea>
-    </label>
 
     <label style="display:block;margin:14px 0 0">
       <span style="display:block;font-size:12.5px;color:var(--text-2);margin-bottom:5px">一票否决规则（每行一条；默认「必须有」，用 <code>-</code> 或「排除：」开头表示出现即否决；<code>#</code> 开头为注释）</span>

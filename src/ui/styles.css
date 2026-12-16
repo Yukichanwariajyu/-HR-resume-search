@@ -719,7 +719,11 @@ textarea.mono{
   display:flex;justify-content:space-between;align-items:flex-start;gap:14px;
 }
 .drawer-head h3{font-size:16px;font-weight:500;margin:0 0 6px}
-.drawer-body{padding:22px 26px;flex:1;overflow:auto}
+.drawer-body{padding:22px 26px;flex:1;overflow:auto;min-width:0}
+.drawer-body textarea{
+  display:block;width:100%;max-width:100%;min-width:0;box-sizing:border-box;
+  resize:vertical;
+}
 .drawer-foot{
   padding:16px 26px;border-top:1px solid var(--line);
   display:flex;gap:10px;align-items:center;background:var(--surface);

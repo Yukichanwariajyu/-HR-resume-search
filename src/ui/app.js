@@ -838,12 +838,27 @@ $('btnSaveSelectors').addEventListener('click', async () => {
 });
 
 $('btnTestLlm').addEventListener('click', async () => {
+  const button = $('btnTestLlm');
+  button.disabled = true;
   $('cfgHint').textContent = '正在测试 LLM 连通性…';
-  const r = await api.post('/api/diagnose');
-  const step = r.steps.find((s) => s.name.startsWith('LLM 连通性'));
-  $('cfgHint').textContent = step
-    ? `${step.name}：${step.detail}`
-    : '未启用 LLM——不影响使用，简历评分已由本地规则引擎完成';
+  try {
+    const r = await api.post('/api/llm/ping', {
+      llm: {
+        enabled: $('cfgLlmEnabled').checked,
+        baseUrl: $('cfgLlmBase').value.trim(),
+        apiKey: $('cfgLlmKey').value.trim(),
+        model: $('cfgLlmModel').value.trim(),
+        timeoutMs: +$('cfgLlmTimeout').value || 60000,
+      },
+    });
+    $('cfgHint').textContent = r.ok
+      ? `LLM 连通正常：${r.latencyMs}ms，返回「${r.reply}」`
+      : `LLM 测试失败：${r.error || '未知错误'}`;
+  } catch (e) {
+    $('cfgHint').textContent = `LLM 测试失败：${e.message || '服务暂不可用'}`;
+  } finally {
+    button.disabled = false;
+  }
 });
 
 $('btnDiagnose').addEventListener('click', async () => {
