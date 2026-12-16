@@ -56,6 +56,7 @@
 <nav class="tabs">
   <button class="tab active" data-tab="board">看板</button>
   <button class="tab" data-tab="positions">岗位</button>
+  <button class="tab" data-tab="dimensions">评分配置</button>
   <button class="tab" data-tab="run">运行</button>
   <button class="tab" data-tab="report">报告</button>
   <button class="tab" data-tab="config">配置</button>
@@ -157,6 +158,112 @@
     </div>
     <p class="hint" style="margin:0 0 12px">未填专属 JD 的岗位会自动用同分组的共享 JD 评分。共享 JD 通常写「通用基础要求」，专属 JD 写「硬性技能 / 加分项」。</p>
     <div id="sharedJdList2"></div>
+  </div>
+</section>
+
+<section class="panel" id="tab-dimensions">
+  <div class="card">
+    <h2 style="margin-top:0">全局硬门槛（对所有岗位生效）</h2>
+    <p class="hint">打开后<b>强制所有岗位</b>使用这套门槛，岗位页里的单独设置会被忽略；关闭时每个岗位用自己的开关。学历自带全日制要求，年限可多选。四类门槛之间是「都要达标」。</p>
+    <label class="check" style="margin:8px 0"><input type="checkbox" id="dimHfEnabled"> <b>开启全局硬门槛（强制所有岗位）</b></label>
+    <div class="hf-row">
+      <span class="hf-label">学历（全日制）</span>
+      <div class="hf-opts" id="dimHfDegrees">
+        <label class="check"><input type="checkbox" value="college"> 大专及以上</label>
+        <label class="check"><input type="checkbox" value="bachelor"> 本科及以上</label>
+        <label class="check"><input type="checkbox" value="master"> 硕士及以上</label>
+        <label class="check"><input type="checkbox" value="phd"> 博士</label>
+      </div>
+    </div>
+    <div class="hf-row">
+      <span class="hf-label">年限区间</span>
+      <div class="hf-opts" id="dimHfYears">
+        <label class="check"><input type="checkbox" value="1-3"> 1-3 年</label>
+        <label class="check"><input type="checkbox" value="3-5"> 3-5 年</label>
+        <label class="check"><input type="checkbox" value="5-8"> 5-8 年</label>
+        <label class="check"><input type="checkbox" value="8-10"> 8-10 年</label>
+        <label class="check"><input type="checkbox" value="10+"> 10 年以上</label>
+      </div>
+    </div>
+    <div class="hf-row">
+      <span class="hf-label">院校要求</span>
+      <div class="hf-opts" id="dimHfSchools">
+        <label class="check"><input type="checkbox" value="doubleFirstClass"> 双一流院校</label>
+        <label class="check"><input type="checkbox" value="c211"> 211 院校</label>
+        <label class="check"><input type="checkbox" value="c985"> 985 院校</label>
+        <label class="check"><input type="checkbox" value="overseas"> 留学生</label>
+        <label class="check"><input type="checkbox" value="qs100"> QS 100</label>
+        <label class="check"><input type="checkbox" value="qs500"> QS 500</label>
+      </div>
+    </div>
+    <p class="hint" style="margin:4px 0 0">按简历教育经历里的院校标签判定，多选为「任一命中即通过」；QS 按排名数字包含（TOP50 满足 QS 100）。读到教育经历但没有任何标签按「四非学校」处理，完全读不到教育经历才放行。「统招本科」请用上方学历门槛（本科及以上）。</p>
+    <div class="hf-row">
+      <span class="hf-label">性别</span>
+      <div class="hf-opts">
+        <label class="check"><input type="radio" name="dimHfGender" value="any" checked> 不限</label>
+        <label class="check"><input type="radio" name="dimHfGender" value="male"> 男</label>
+        <label class="check"><input type="radio" name="dimHfGender" value="female"> 女</label>
+      </div>
+    </div>
+    <details class="hint-fold hf-advanced">
+      <summary>高级 · 只在识别不到性别图标时才需要这里</summary>
+      <div class="hf-row">
+        <span class="hf-label">图标定位</span>
+        <div class="hf-opts"><input id="dimHfGenderSelector" placeholder="一般留空；例如 .gender-icon" style="flex:1;min-width:220px"></div>
+      </div>
+      <p class="hint">简历头像旁的 ♂ / ♀ 是图片图标，程序靠网页元素特征识别。留空时会自动按内置规则查找；若发现性别一直读不到，再填那个图标的 CSS 选择器（如 <code>.gender-icon</code>）手动指定位置。绝大多数情况不用填。</p>
+    </details>
+    <p class="hint hf-warn">性别角标是图形符号，靠浏览器只读抓取；读不到一律放行，不会误杀。<b>以性别自动拒录存在就业歧视法律风险</b>（《就业促进法》第 26 条、《妇女权益保障法》第 43 条），请确认该岗位确有法定客观要求，并自行承担合规责任。</p>
+    <div class="hf-row">
+      <span class="hf-label">跳槽频率</span>
+      <div class="hf-opts">
+        <label class="check"><input type="radio" name="dimHfJobHop" value="any" checked> 不限</label>
+        <label class="check"><input type="radio" name="dimHfJobHop" value="lt3in5y"> 5 年少于 3 份</label>
+        <label class="check"><input type="radio" name="dimHfJobHop" value="tenure1y"> 每份任职 ≥ 1 年</label>
+      </div>
+    </div>
+    <p class="hint" style="margin:4px 0 0"><b>跳槽频率不参与首屏快筛</b>：工作经历时间段分散在简历中间屏，快筛只读首屏与末尾两屏、读不全。因此该项在<b>读取完整简历后</b>才判定；开启后这类候选人无法靠 2–3 屏提前淘汰，会多一次完整 OCR。解析不到足够时间段时一律放行，不误杀。</p>
+    <p class="hint" id="dimHfPreview" style="margin:8px 0 0"></p>
+    <div class="row" style="margin-top:14px">
+      <button class="btn primary" id="btnSaveDimHf">保存全局硬门槛</button>
+      <span class="hint" id="dimHfSaved" style="align-self:center"></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head" style="align-items:baseline">
+      <h2 style="margin-top:0">简历评分配置</h2>
+      <span class="hint">3 大类 · 权重合计 100% · 改权重会偏离技能标准口径，历史分数不可直接横向比较</span>
+    </div>
+    <div class="scoring-layout">
+      <div class="scoring-config">
+        <p class="hint">分组沿用评分技能标准：基础情况 20% / 专业情况 50% / 潜力 30%。类权重、类内占比、维度名称与说明均可改；停用维度不再参与打分，其占比自动回摊给同类其余维度。</p>
+        <div id="dimGroups"></div>
+        <div class="card" style="margin-top:14px;background:var(--surface-2)">
+          <div class="card-head"><h3>自定义考察维度</h3><button class="btn tiny" id="btnAddCustomDim">+ 新增维度</button></div>
+          <p class="hint">事实型按关键词命中判定；特质型（敬业度、责任心等）按行为证据判定，剔除自评形容词，标「软信号」、不参与一票否决。<b>「类内占比」是相对份额，不是绝对权重</b>：与内置维度同一口径，同类内按份额归一化后再乘以大类权重，最终权重显示在该行徽标与右侧冰山色带上。</p>
+          <div id="customDimList"></div>
+        </div>
+        <div class="row" style="margin-top:14px;align-items:center">
+          <span class="hint" id="dimWeightCheck"></span>
+          <span class="spacer"></span>
+          <button class="btn ghost" id="btnResetDims">恢复技能默认</button>
+          <button class="btn primary" id="btnSaveDims">保存评分配置</button>
+          <span class="hint" id="dimSaved" style="align-self:center"></span>
+        </div>
+      </div>
+      <aside class="iceberg-panel" id="icebergPanel">
+        <div class="card-head"><h3>考察维度冰山</h3><span class="hint">随配置实时变化</span></div>
+        <p class="hint">每条色带的高度 = 该维度最终权重占比；水面线的位置 = 冰山上与冰山下维度的权重分界。改左侧权重，这里立刻重绘。带「+」的虚线色带是自定义维度。</p>
+        <div id="icebergSvg" class="iceberg-svg"></div>
+        <div class="ice-legend">
+          <span><i class="ice-dot up"></i>冰山上 · 可直接验证</span>
+          <span><i class="ice-dot down"></i>冰山下 · 难速测</span>
+          <span><i class="ice-dot custom"></i>+ 自定义维度（虚线）</span>
+        </div>
+        <p class="hint" id="icebergSummary" style="margin-top:8px"></p>
+      </aside>
+    </div>
   </div>
 </section>
 
@@ -421,6 +528,13 @@
     <button class="btn tiny ghost" id="btnPosDrawerClose">×</button>
   </div>
   <div class="drawer-body">
+    <div class="drawer-tabs" id="pdTabs">
+      <button class="dtab active" data-pdtab="basic">基础</button>
+      <button class="dtab" data-pdtab="scoring">评分口径</button>
+      <button class="dtab" data-pdtab="hard">硬门槛</button>
+      <button class="dtab" data-pdtab="advanced">高级</button>
+    </div>
+    <div class="dpane active" data-pdpane="basic">
     <div class="form two">
       <label>岗位 ID<input id="pdJobId" placeholder="如：ai-cv"></label>
       <label>岗位名称<input id="pdJobName" placeholder="如：AI研发工程师（CV方向）"></label>
@@ -428,13 +542,26 @@
       <label>状态<label class="check" style="margin-top:6px"><input type="checkbox" id="pdEnabled"> 启用此岗位的简历筛选</label></label>
     </div>
 
-    <label style="display:block;margin:14px 0 0">
+    <div style="display:block;margin:14px 0 0">
       <span style="display:block;font-size:12.5px;color:var(--text-2);margin-bottom:5px">关键词（用于快速筛选候选人与简历命中。回车 / 逗号新增，× 删除）</span>
       <div class="chip-input" id="pdKeywordBox">
         <span class="chip-input-list" id="pdKeywordList"></span>
         <input id="pdKeywordInput" placeholder="输入关键词后回车…">
       </div>
-    </label>
+      <div class="kw-ai-box">
+        <div class="row kw-ai-controls">
+          <input id="pdKeywordDirection" type="text" maxlength="300" placeholder="补充方向（可选）：如行业、客户类型、核心技能">
+          <button class="btn tiny ghost" id="btnAiKeywords" type="button">AI 帮我补充</button>
+        </div>
+        <p class="hint">优先根据岗位名称和 JD 生成；信息不足时补充方向。内容会发送到「配置」中指定的模型接口。AI 只提供建议，勾选后才加入关键词，最后仍需点击「保存」。</p>
+        <div id="pdKeywordAiStatus" class="hint hidden" role="status"></div>
+        <div id="pdKeywordSuggestions" class="kw-ai-suggestions hidden"></div>
+        <div class="kw-ai-actions hidden" id="pdKeywordAiActions">
+          <button class="btn tiny primary" id="btnAddAiKeywords" type="button">加入已选关键词</button>
+          <button class="btn tiny ghost" id="btnClearAiKeywords" type="button">清空建议</button>
+        </div>
+      </div>
+    </div>
 
     <label style="display:block;margin:14px 0 0">
       <span style="display:block;font-size:12.5px;color:var(--text-2);margin-bottom:5px">岗位类型（决定评分口径：技术岗看技术栈与源码深度，销售岗看大客户运作与业绩规模）</span>
@@ -445,10 +572,13 @@
         <option value="general">通用 / 职能</option>
       </select>
     </label>
+    </div>
 
+    <div class="dpane" data-pdpane="scoring">
     <fieldset class="kw-field">
       <legend>关键词契合度（简历命中的岗位关键词占比）</legend>
-      <p class="hint" style="margin:0 0 2px">命中率达到门槛就按比例给总分加分；同时不再因「管理经验年限」不足而压分，总年限达到 JD 要求 60% 时也不再按年限一票否决。<b>学历、造假、方向完全不对仍然直接否决</b>，自定义否决规则也不受此影响。</p>
+      <details class="hint-fold"><summary>查看口径说明</summary>
+      <p class="hint" style="margin:6px 0 2px">命中率达到门槛就按比例给总分加分；同时不再因「管理经验年限」不足而压分，总年限达到 JD 要求 60% 时也不再按年限一票否决。<b>学历、造假、方向完全不对仍然直接否决</b>，自定义否决规则也不受此影响。</p></details>
       <div class="slider-row">
         <div class="slider-head"><span>加分门槛</span><b id="pdKwGateVal">40%</b></div>
         <input type="range" class="slider" id="pdKwGate" min="0" max="100" step="5" value="40">
@@ -468,7 +598,8 @@
       <label class="check" style="margin-top:8px">
         <input type="checkbox" id="pdIndustryVeto"> <b>行业一票否决</b>：岗位关键词<b>一个都没命中</b>时直接淘汰（适合销售等吃垂直行业的岗位）
       </label>
-      <p class="hint" style="margin:2px 0 0">判据用上方手填的岗位关键词（即你的行业画像），不用自动识别的行业词，避免误放/误杀。关键词写在同一个格子里用「|」分隔同义词，例如「教育行业|高校|K12」。岗位没配关键词时不生效。</p>
+      <details class="hint-fold"><summary>行业否决判据说明</summary>
+      <p class="hint" style="margin:6px 0 0">判据用上方手填的岗位关键词（即你的行业画像），不用自动识别的行业词，避免误放/误杀。关键词写在同一个格子里用「|」分隔同义词，例如「教育行业|高校|K12」。岗位没配关键词时不生效。</p></details>
       <p class="hint" id="pdKwPreview" style="margin:2px 0 0"></p>
     </fieldset>
 
@@ -482,7 +613,76 @@
       <textarea id="pdVetoRules" rows="4" placeholder="必须有：ToB 销售|大客户&#10;排除：外包|驻场|实习&#10;# 这些规则优先于关键词加分，命中直接否决"></textarea>
       <span class="hint" style="display:block;margin-top:4px">多个词用 <code>|</code> 或 <code>、</code> 分隔，任一命中即算该条命中。留空表示不额外否决。</span>
     </label>
+    </div>
 
+    <div class="dpane" data-pdpane="hard">
+    <fieldset class="hf-field" style="border:1px solid var(--line);border-radius:9px;padding:12px 14px;margin:14px 0 0">
+      <legend style="padding:0 6px;font-size:12.5px;color:var(--text-2)">硬门槛淘汰（与全局硬门槛同一套口径）</legend>
+      <p class="hint" style="margin:0 0 8px">可选项与「评分配置」页的全局硬门槛完全一致：学历、年限、院校、性别、跳槽频率四类之间是「都要达标」，每类内多选为「任一命中即通过」。<b>开启全局硬门槛时本岗位设置被忽略</b>；学历自带全日制要求，年限可多选。</p>
+      <label class="check"><input type="checkbox" id="pdHardFilterEnabled"> <b>为本岗位开启硬门槛</b></label>
+      <p class="hint hf-global-note hidden" id="pdHardFilterGlobalNote" style="margin:4px 0 8px;color:var(--red)">当前「评分配置」页已开启全局硬门槛并强制所有岗位，本岗位的单独设置被忽略。</p>
+      <div class="hf-row">
+        <span class="hf-label">学历（全日制）</span>
+        <div class="hf-opts" id="pdHardDegrees">
+          <label class="check"><input type="checkbox" value="college"> 大专及以上</label>
+          <label class="check"><input type="checkbox" value="bachelor"> 本科及以上</label>
+          <label class="check"><input type="checkbox" value="master"> 硕士及以上</label>
+          <label class="check"><input type="checkbox" value="phd"> 博士</label>
+        </div>
+      </div>
+      <div class="hf-row">
+        <span class="hf-label">年限区间</span>
+        <div class="hf-opts" id="pdHardYears">
+          <label class="check"><input type="checkbox" value="1-3"> 1-3 年</label>
+          <label class="check"><input type="checkbox" value="3-5"> 3-5 年</label>
+          <label class="check"><input type="checkbox" value="5-8"> 5-8 年</label>
+          <label class="check"><input type="checkbox" value="8-10"> 8-10 年</label>
+          <label class="check"><input type="checkbox" value="10+"> 10 年以上</label>
+        </div>
+      </div>
+      <div class="hf-row">
+        <span class="hf-label">院校要求</span>
+        <div class="hf-opts" id="pdHardSchools">
+          <label class="check"><input type="checkbox" value="doubleFirstClass"> 双一流院校</label>
+          <label class="check"><input type="checkbox" value="c211"> 211 院校</label>
+          <label class="check"><input type="checkbox" value="c985"> 985 院校</label>
+          <label class="check"><input type="checkbox" value="overseas"> 留学生</label>
+          <label class="check"><input type="checkbox" value="qs100"> QS 100</label>
+          <label class="check"><input type="checkbox" value="qs500"> QS 500</label>
+        </div>
+      </div>
+      <p class="hint" style="margin:4px 0 0">按简历教育经历里的院校标签判定，多选为「任一命中即通过」；QS 按排名数字包含（TOP50 满足 QS 100）。读到教育经历但没有任何标签按「四非学校」处理，完全读不到教育经历才放行。「统招本科」请用上方学历门槛（本科及以上）。</p>
+      <div class="hf-row">
+        <span class="hf-label">性别</span>
+        <div class="hf-opts">
+          <label class="check"><input type="radio" name="pdHfGender" value="any" checked> 不限</label>
+          <label class="check"><input type="radio" name="pdHfGender" value="male"> 男</label>
+          <label class="check"><input type="radio" name="pdHfGender" value="female"> 女</label>
+        </div>
+      </div>
+      <details class="hint-fold hf-advanced">
+        <summary>高级 · 只在识别不到性别图标时才需要这里</summary>
+        <div class="hf-row">
+          <span class="hf-label">图标定位</span>
+          <div class="hf-opts"><input id="pdHfGenderSelector" placeholder="一般留空；例如 .gender-icon" style="flex:1;min-width:220px"></div>
+        </div>
+        <p class="hint">简历头像旁的 ♂ / ♀ 是图片图标，程序靠网页元素特征识别。留空时会自动按内置规则查找；若发现性别一直读不到，再填那个图标的 CSS 选择器（如 <code>.gender-icon</code>）手动指定位置。绝大多数情况不用填。</p>
+      </details>
+      <p class="hint hf-warn">性别角标是图形符号，靠浏览器只读抓取；读不到一律放行，不会误杀。<b>以性别自动拒录存在就业歧视法律风险</b>（《就业促进法》第 26 条、《妇女权益保障法》第 43 条），请确认该岗位确有法定客观要求，并自行承担合规责任。</p>
+      <div class="hf-row">
+        <span class="hf-label">跳槽频率</span>
+        <div class="hf-opts">
+          <label class="check"><input type="radio" name="pdHfJobHop" value="any" checked> 不限</label>
+          <label class="check"><input type="radio" name="pdHfJobHop" value="lt3in5y"> 5 年少于 3 份</label>
+          <label class="check"><input type="radio" name="pdHfJobHop" value="tenure1y"> 每份任职 ≥ 1 年</label>
+        </div>
+      </div>
+      <p class="hint" style="margin:4px 0 0"><b>跳槽频率不参与首屏快筛</b>：工作经历时间段分散在简历中间屏，快筛只读首屏与末尾两屏、读不全。因此该项在<b>读取完整简历后</b>才判定；开启后这类候选人无法靠 2–3 屏提前淘汰，会多一次完整 OCR。解析不到足够时间段时一律放行，不误杀。</p>
+      <p class="hint" id="pdHardFilterPreview" style="margin:8px 0 0"></p>
+    </fieldset>
+    </div>
+
+    <div class="dpane" data-pdpane="advanced">
     <fieldset style="border:1px solid var(--line);border-radius:9px;padding:12px 14px;margin:14px 0 0">
       <legend style="padding:0 6px;font-size:12.5px;color:var(--text-2)">横向对比</legend>
       <label class="check"><input type="checkbox" id="pdCompare"> 参与第二轮「跨岗位」横向对比</label>
@@ -494,6 +694,7 @@
     <div id="pdHistory" style="display:none;margin-top:14px">
       <h4 style="font-size:13px;font-weight:500;margin:0 0 8px">最近 7 天历史</h4>
       <div id="pdHistoryBody"></div>
+    </div>
     </div>
   </div>
   <div class="drawer-foot">

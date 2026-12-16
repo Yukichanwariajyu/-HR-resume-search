@@ -466,7 +466,7 @@ class Pipeline {
    * 背景：Boss 在线简历正文是 WASM 解密后画进 canvas 的（DOM 无文本、接口给的是密文），
    * 所以正文唯一来源是截图 OCR；Windows 内置 OCR（zh 语言包）零依赖可跑。
    */
-  async readResumeByOcr(item) {
+  async readResumeByOcr(item, genderSelector = '') {
     // CDP 会被页面重载/反调试偶发踢断。断线时重连后重试一次，
     // 否则一条简历直接判失败，白丢一个候选人。
     let rect;
@@ -513,6 +513,17 @@ class Pipeline {
     // 第一屏：canvas 里的自我简介常折叠，OCR 找到「查看全部」就真实点击展开
     let first = await shotAndOcr('0');
     if (!first.ok) throw new Error(`第 1 屏 OCR 失败：${first.err}`);
+
+    // 性别角标在首屏头像上，是图形符号 OCR 读不到；趁面板打开只读补抓一次，
+    // 供全文评分时的性别硬门槛使用（未走预筛时也拿得到）。绝不点击、不改会话状态。
+    try {
+      // 优先用最终生效的那套硬门槛（岗位级优先、全局覆盖时取全局），再回退全局配置
+      const sel = genderSelector || this.store.getConfig().hardFilter?.genderSelector || '';
+      const badge = await this.browser.readGenderBadge(sel);
+      if (badge) this.lastGenderBadge = badge;
+    } catch (e) {
+      this.log('warn', `全文读取时性别角标抓取失败（按未读到放行）：${e.message}`);
+    }
     const findExpand = (shot) => {
       for (const l of shot.lines || []) {
         for (const w of l.words || []) {
@@ -573,6 +584,111 @@ class Pipeline {
       throw new Error(`OCR 简历内容过短（${text.length} 字），面板可能渲染异常`);
     }
     return text;
+  }
+
+  /**
+   * 硬筛选快速预筛：只截首屏 + 末两屏，判学历/年限/院校标签/性别，不合格直接返回，
+   * 合格则关面板走完整读取。硬筛选关闭或预筛信息不足时不拦截（放行到完整流程）。
+   * 跳槽频率不参与快筛：工作经历时间段散落在中间屏，只开跳槽时直接走完整读取。
+   * 返回 { filtered:boolean, reason, detail }；filtered=true 时调用方直接走 reject。
+   */
+  async precheckHardFilter(item, hardFilter) {
+    if (!hardFilter || !hardFilter.enabled) return { filtered: false, reason: '' };
+    const noDegrees = !(hardFilter.degrees || []).length;
+    const noYears = !(hardFilter.yearRanges || []).length;
+    const noSchools = !(hardFilter.schools || []).length;
+    const noGender = !hardFilter.gender || hardFilter.gender === 'any';
+    // jobHop 故意不参与触发条件；性别角标是图形，只能趁面板打开时用 DOM 读
+    if (noDegrees && noYears && noSchools && noGender) return { filtered: false, reason: '' };
+
+    let rect;
+    try {
+      rect = await this.browser.openOnlineResume();
+    } catch (e) {
+      this.log('warn', `硬筛选预筛打开简历失败，放行到完整流程：${e.message}`);
+      return { filtered: false, reason: '', error: e.message };
+    }
+
+    // 等 iframe 撑开（同完整读取），否则滚动高度不准
+    let geo = rect;
+    if (geo && !geo.ifrReady) {
+      const until = Date.now() + 5000;
+      let readyTimes = 0;
+      while (Date.now() < until) {
+        await sleep(250);
+        const g2 = await this.browser.resumePanelGeometry();
+        if (!g2) { readyTimes = 0; continue; }
+        geo = g2;
+        if (g2.ifrReady) { readyTimes += 1; if (readyTimes >= 2) break; } else readyTimes = 0;
+      }
+    }
+
+    // 性别角标是图形图标（OCR 读不到），趁面板打开只读抓一次 DOM 值。
+    // 抓不到就留空，判定层一律放行，绝不因读不到而淘汰。
+    try {
+      this.lastGenderBadge = await this.browser.readGenderBadge(hardFilter.genderSelector || '');
+      if (this.lastGenderBadge) this.log('info', `预筛读到性别角标：${this.lastGenderBadge}`);
+    } catch (e) {
+      this.lastGenderBadge = '';
+      this.log('warn', `性别角标只读抓取失败（按未读到放行）：${e.message}`);
+    }
+
+    const dir = path.join(this.rootDir, 'data', 'resume_shots', this.stats.runId);
+    fs.mkdirSync(dir, { recursive: true });
+    const safeName = String(item.name || 'geek').replace(/[\\/:*?"<>|\s]+/g, '');
+    const base = `${Date.now()}-${safeName}-pre`;
+    const snap = async (tag) => {
+      const buf = await this.browser.shotResumeClip(rect, 2);
+      const png = path.join(dir, `${base}_${tag}.png`);
+      fs.writeFileSync(png, buf);
+      const r = await ocr.imageText(this.rootDir, png);
+      return r.ok ? r.text : '';
+    };
+
+    try {
+      const texts = [];
+      // 首屏：年限摘要在这里
+      texts.push(await snap('first'));
+
+      const cur = await this.browser.resumePanelGeometry();
+      const maxTop = cur ? cur.scrollH - cur.clientH : 0;
+      // 学历和院校标签都在末尾的教育经历段，两者任一开启都要读末两屏
+      if (maxTop > 4 && (!noDegrees || !noSchools)) {
+        // 末屏：直接滚到底
+        await this.browser.scrollResumePanel(maxTop);
+        texts.push(await snap('last'));
+        // 倒数第二屏：末屏没读到教育经历时补一屏
+        const lastText = texts[texts.length - 1];
+        if (!/教育经历|教育背景|教育情况|学历/.test(lastText)) {
+          await this.browser.scrollResumePanel(Math.max(0, maxTop - Math.round((cur.clientH || 700) * 0.9)));
+          texts.push(await snap('prevlast'));
+        }
+      }
+
+      const partial = texts.join('\n');
+      // 预筛显式跳过跳槽判定：首屏+末两屏读不到完整工作经历，判了会误杀。
+      const out = rubric.checkHardFilter(partial, hardFilter, {
+        skipJobHop: true, genderBadge: this.lastGenderBadge || '',
+      });
+      if (out.filtered) {
+        this.log('warn', `硬筛选预筛淘汰「${item.name}」：${out.reason}（仅读 ${texts.length} 屏，未读完整简历）`);
+        this.stats.hard_filter_early_reject = (this.stats.hard_filter_early_reject || 0) + 1;
+        return { filtered: true, reason: out.reason, detail: out.detail, screens: texts.length };
+      }
+      this.log('info', `硬筛选预筛通过「${item.name}」（读 ${texts.length} 屏）：${[
+        noDegrees ? '' : `学历${out.degreeOk ? '达标' : '信息不足放行'}`,
+        noYears ? '' : `年限${out.yearsOk ? '达标' : '信息不足放行'}`,
+        noSchools ? '' : `院校${out.schoolOk ? '达标' : '信息不足放行'}`,
+        noGender ? '' : `性别${out.genderOk ? '达标' : '信息不足放行'}`,
+      ].filter(Boolean).join(' ') || '无快筛项'}`);
+      return { filtered: false, reason: '', detail: out.detail, screens: texts.length };
+    } catch (e) {
+      this.log('warn', `硬筛选预筛异常，放行到完整流程：${e.message}`);
+      return { filtered: false, reason: '', error: e.message };
+    } finally {
+      const closed = await this.browser.closeOnlineResume().catch(() => false);
+      if (!closed) this.log('warn', '预筛后简历面板未能确认关闭，建议人工看一眼');
+    }
   }
 
   // ---------------- 单条会话处理 ----------------
@@ -689,15 +805,39 @@ class Pipeline {
       return 'skipped_not_new';
     }
 
+    // ---- 硬筛选快速预筛 ----
+    // 全局或本岗位开启硬门槛时，先只截首屏 + 末两屏判学历/年限；不合格直接点「不合适」，
+    // 不读完整简历、不跑七维评分。信息不足一律放行到完整流程，避免 OCR 漏字误杀。
+    const hardFilter = rubric.resolveHardFilter(config.hardFilter, position.hardFilter);
+    if (hardFilter.enabled && !dryRun) {
+      const pre = await this.precheckHardFilter(item, hardFilter);
+      if (pre.filtered) {
+        if (config.grading.autoReject) {
+          await this.guard.pace('不合适');
+          await this.clickOutbound('chat.btnReject', { kind: '不合适', stage: 'hard_filter_reject', label: '不合适按钮' });
+        }
+        this.store.upsertRecord({
+          conversationKey, messageKey, status: 'success', name: item.name, position: item.job,
+          action: 'reject', autoActed: !!config.grading.autoReject, stage: stage.stage,
+          grade: 'D', score: 0, vetoed: true, vetoReason: pre.reason,
+          hardFilter: true, hardFilterDetail: pre.detail || null,
+        });
+        this.stats.count_rejected += 1;
+        return 'hard_filter_reject';
+      }
+    }
+
     // ---- 初次沟通 → 两轮评分 → 决策 ----
     // 简历正文是 WASM canvas（DOM 无文本），流程：点「在线简历」→ 逐屏截图 → OCR → 关闭面板
-    const resumeText = await this.readResumeByOcr(item).catch((err) => {
+    const resumeText = await this.readResumeByOcr(item, hardFilter.genderSelector || '').catch((err) => {
       throw Object.assign(new Error(`读取在线简历失败：${err.message}`), { stage: err.stage || 'read_resume' });
     });
     this.log('info', `已读取简历文本 ${resumeText.length} 字（截图 OCR）`);
 
     const thresholds = config.grading.thresholds;
-    const primary = await this.resume.roundOne({ resumeText, position, thresholds });
+    const primary = await this.resume.roundOne({
+      resumeText, position, thresholds, genderBadge: this.lastGenderBadge || '',
+    });
     this.stats.grade_distribution[primary.grade] = (this.stats.grade_distribution[primary.grade] || 0) + 1;
     if (primary.vetoed) {
       this.log('warn', `一票否决：${item.name}（${primary.veto_reason}）`);

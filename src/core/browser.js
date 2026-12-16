@@ -962,6 +962,65 @@ class Browser {
     return Buffer.from(r.data, 'base64');
   }
 
+  /**
+   * 只读抓取当前在线简历面板里头像角标的性别值（'male' | 'female' | ''）。
+   * 角标是图形符号（♂/♀），OCR 文本读不到，只能查 DOM。
+   * 绝不点击、不改动页面状态；找不到返回 ''，判定层一律放行。
+   * customSelector 来自 config.hardFilter.genderSelector，留作现场校准真实 class。
+   */
+  async readGenderBadge(customSelector = '') {
+    const expr = `(() => {
+      const norm = (v) => {
+        const s = String(v || '').toLowerCase();
+        if (/female|女|♀/.test(s)) return 'female';
+        if (/\\bmale\\b|男|♂/.test(s)) return 'male';
+        return '';
+      };
+      const inspect = (el) => {
+        let bits = '';
+        try {
+          bits = [el.className, el.getAttribute('title'), el.getAttribute('alt'),
+            el.getAttribute('aria-label'), el.getAttribute('data-gender'),
+            el.getAttribute('data-sex'), el.getAttribute('src'),
+            (el.textContent || '').slice(0, 40)].map((x) => String(x || '')).join(' ');
+        } catch (e) { return ''; }
+        return norm(bits);
+      };
+      const custom = ${JSON.stringify(String(customSelector || ''))};
+      if (custom) {
+        try {
+          for (const el of document.querySelectorAll(custom)) {
+            const v = inspect(el); if (v) return v;
+          }
+        } catch (e) {}
+      }
+      let roots = [];
+      try {
+        roots = Array.from(document.querySelectorAll('.resume-detail, [class*="resume-detail"], [class*="dialog-resume"], [class*="resume-box"]'))
+          .filter((e) => { const r = e.getBoundingClientRect(); return r.width > 300 && r.height > 300; });
+      } catch (e) {}
+      const scopes = roots.length ? roots : [document.body];
+      const sels = ['[class*="gender" i]', '[class*="sex" i]', '[data-gender]', '[data-sex]',
+        '[class*="male" i]', '[class*="female" i]', '[title*="男"]', '[title*="女"]',
+        '[alt*="男"]', '[alt*="女"]', '[aria-label*="男"]', '[aria-label*="女"]'];
+      for (const root of scopes) {
+        for (const s of sels) {
+          let nodes = [];
+          try { nodes = root.querySelectorAll(s); } catch (e) { continue; }
+          for (const el of nodes) { const v = inspect(el); if (v) return v; }
+        }
+      }
+      return '';
+    })()`;
+    try {
+      await this.ensureAttached();
+      const r = await this.client.evaluate(expr);
+      return (r === 'male' || r === 'female') ? r : '';
+    } catch {
+      return '';
+    }
+  }
+
   /** 在页面坐标做一次真实鼠标点击（用于展开 canvas 里的「查看全部」） */
   async clickPagePoint(x, y) {
     const landed = await this._approach({ x, y, w: 90, h: 26 });

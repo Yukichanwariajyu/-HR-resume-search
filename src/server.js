@@ -10,6 +10,7 @@ const { Pipeline } = require('./core/pipeline');
 const { Store } = require('./core/store');
 const { buildHtmlReport, buildReport, filterReal } = require('./core/report');
 const cleanup = require('./cleanup');
+const { LlmClient } = require('./core/llm');
 /** 探测专用 Chrome 的 CDP 端口是否活着（1 秒超时） */
 function probeCdp(port) {
   return new Promise((resolve) => {
@@ -144,6 +145,21 @@ async function handleApi(req, res, p, url, ctx) {
 
   if (p === '/api/config' && req.method === 'GET') {
     return sendJson(res, 200, { ok: true, config: store.getConfig() });
+  }
+  if (p === '/api/positions/suggest-keywords' && req.method === 'POST') {
+    const body = await readBody(req);
+    const jobName = String(body.jobName || '').trim().slice(0, 200);
+    const jdText = String(body.jdText || '').trim().slice(0, 12000);
+    const direction = String(body.direction || '').trim().slice(0, 300);
+    const jobType = String(body.jobType || 'general').slice(0, 30);
+    const existingKeywords = Array.isArray(body.existingKeywords)
+      ? body.existingKeywords.filter((x) => typeof x === 'string').slice(0, 100).map((x) => x.slice(0, 100))
+      : [];
+    if (!jobName && !jdText && !direction) return sendJson(res, 400, { ok: false, error: '请先填写岗位名称、JD 或补充方向' });
+    const llm = new LlmClient(() => store.getConfig());
+    if (!llm.ready) return sendJson(res, 400, { ok: false, error: '请先在「配置」中启用并填写可用的 LLM 接口' });
+    const result = await llm.suggestKeywords({ jobName, jobType, jdText, direction, existingKeywords });
+    return sendJson(res, 200, { ok: true, ...result });
   }
   if (p === '/api/config' && req.method === 'POST') {
     const patch = await readBody(req);

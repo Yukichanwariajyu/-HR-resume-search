@@ -53,6 +53,7 @@ document.querySelectorAll('.tab').forEach((t) => {
     $('tab-' + t.dataset.tab).classList.add('active');
     if (t.dataset.tab === 'board') loadDashboard();
     if (t.dataset.tab === 'positions') loadPositionsTab();
+    if (t.dataset.tab === 'dimensions') loadDimensionsTab();
     if (t.dataset.tab === 'run') syncCap();
     if (t.dataset.tab === 'report') loadReportList();
     // 配置页每次切入都重拉配置，确保岗位页刚保存的岗位/JD 能显示最新
@@ -914,6 +915,11 @@ const posState = {
 const KW_DEFAULT = { gate: 40, bonus: 15, penalty: 25, floor: 25 };
 const KW_BONUS_MAX = 30;
 
+// 硬门槛筛选的选项（与 resume-rubric.js 的 HARD_* 保持一致）
+const HARD_DEGREE_LABEL = { college: '大专及以上', bachelor: '本科及以上', master: '硕士及以上', phd: '博士' };
+const HARD_YEAR_LABEL = { '1-3': '1-3年', '3-5': '3-5年', '5-8': '5-8年', '8-10': '8-10年', '10+': '10年以上' };
+const freshHardFilter = () => ({ enabled: false, degrees: [], yearRanges: [], schools: [], gender: 'any', jobHop: 'any', genderSelector: '' });
+
 async function loadPositionsTab() {
   if (!config) config = (await api.get('/api/config')).config;
   const [cfgR, sumR] = await Promise.all([
@@ -1013,6 +1019,7 @@ function renderPosGrid() {
       <div class="pos-tags">
         ${(p.keywords || []).slice(0, 6).map((k) => `<span class="kw">${esc(k)}</span>`).join('') || '<span class="hint">无关键词</span>'}
         ${(p.keywords || []).length > 6 ? `<span class="kw more">+${p.keywords.length - 6}</span>` : ''}
+        ${((config.hardFilter && config.hardFilter.enabled) || (p.hardFilter && p.hardFilter.enabled)) ? '<span class="tag" style="border-color:var(--rose-bd);color:var(--rose-d)">硬门槛</span>' : ''}
       </div>
 
       <div class="pos-jd">${hasJd ? esc(truncate(p.jdText || config.sharedJd[p.group], 90)) : '<span style="color:var(--red)">⚠ 缺 JD，分组也没有共享 JD</span>'}</div>
@@ -1141,6 +1148,7 @@ $('btnPosAdd').addEventListener('click', () => {
     kwFloor: KW_DEFAULT.floor,
     industryVeto: false,
     vetoRules: '',
+    hardFilter: freshHardFilter(),
     inComparison: false,
     compareTargets: [],
     enabled: true,
@@ -1203,8 +1211,452 @@ function savePositionsDebounced() {
 }
 
 /* ============================================================
-   岗位编辑抽屉
+   简历评分配置页（三层权重 + 自定义维度 + 全局硬门槛）
    ============================================================ */
+// 内置七维的说明文字与简短判据；def 用作「恢复技能默认」的说明。
+const DIM_META = [
+  { key: 'basic_fit', label: '基础情况', note: '教育背景 / 专业 / 年龄 / 工作年限',
+    def: '综合评估教育背景、专业背景、年龄与工作年限。教育看学历层次（博士>硕士>统招本科>统招专科）；年限以 JD 要求为基准，超出为优、略低（≤2年）合格、差距较大为不足。其他维度为 A 时，年限略低可放宽一级。' },
+  { key: 'skill_match', label: '专业技能', note: '技术栈与 JD 匹配、深度信号',
+    def: '评估技术栈与 JD 的匹配度与生态兼容性，不靠关键词机械匹配。看核心语言/框架是否一致、是否有「精通/源码级/二次开发」等深度信号、生态工具是否重叠。罗列 10+ 技术栈却无深度信号要降级。' },
+  { key: 'experience_match', label: '工作经历', note: '行业匹配、职级年限、工作重心',
+    def: '看行业/业务是否匹配、职级与年限是否合理、工作重心是否与 JD 职责重叠、公司规模是否对标。2 年从 P5 到 P7 需警惕降级，5 年未晋升需关注潜力。' },
+  { key: 'project_evidence', label: '项目经验', note: '规模、角色、成果量化、攻坚',
+    def: '看项目规模（QPS/数据量/分布式复杂度）、候选人角色（主导/负责 vs 参与）、成果是否量化（响应时间、转化率、GMV）、是否有攻坚与救场记录。规模+量化同时具备才给 A。' },
+  { key: 'learning_agility', label: '学习敏锐度', note: '技术迁移、自主学习、行业认知',
+    def: '看跨技术领域迁移是否成功且有产出、是否有博客/GitHub/开源等技术社区信号、是否体现行业认知。GitHub 只有 Fork 或博客全是入门笔记加分有限。' },
+  { key: 'communication', label: '沟通协作', note: '协作范围/角色、领导力、表达',
+    def: '看协作范围（跨产品/运营/测试等多角色）、协作角色（推动 vs 配合）、领导力信号（带团队/主持评审）、简历文字表达是否清晰。均为独立开发、无协作信号为 D。' },
+  { key: 'resilience', label: '抗压能力', note: '看动词/数据/归因，不看形容词',
+    def: '不看形容词，看动词、数据、归因方式。看并行项目与时间管理痕迹、困难叙事是否「我+拆解步骤」、是否承认失误并复盘、有无救火/On-Call/灾备关键词、离职归因是否客观。归因外部化或抱怨为低分。' },
+];
+const DIM_NOTE = Object.fromEntries(DIM_META.map((m) => [m.key, m]));
+// 与 store.js DEFAULT_CONFIG.scoringConfig 一致的技能标准默认（两层公式）。
+const SCORING_DEFAULT = () => ({
+  version: 1,
+  groups: [
+    { key: 'basic', label: '基础情况', weight: 20, tag: '冰山上 · 可见', dims: [
+      { key: 'basic_fit', label: '基础情况', ratio: 100, enabled: true, builtin: true },
+    ] },
+    { key: 'professional', label: '专业情况', weight: 50, tag: '冰山上 · 可验证', dims: [
+      { key: 'skill_match', label: '专业技能', ratio: 30, enabled: true, builtin: true },
+      { key: 'experience_match', label: '工作经历', ratio: 35, enabled: true, builtin: true },
+      { key: 'project_evidence', label: '项目经验', ratio: 35, enabled: true, builtin: true },
+    ] },
+    { key: 'potential', label: '潜力', weight: 30, tag: '冰山下 · 难速测', dims: [
+      { key: 'learning_agility', label: '学习敏锐度', ratio: 35, enabled: true, builtin: true },
+      { key: 'communication', label: '沟通协作', ratio: 30, enabled: true, builtin: true },
+      { key: 'resilience', label: '抗压能力', ratio: 35, enabled: true, builtin: true },
+    ] },
+  ],
+  customDimensions: [],
+});
+const HARD_SCHOOL_LABEL_UI = {
+  doubleFirstClass: '双一流院校', c211: '211院校', c985: '985院校',
+  overseas: '留学生', qs100: 'QS 100', qs500: 'QS 500',
+};
+const HARD_JOB_HOP_LABEL_UI = { lt3in5y: '5年少于3份', tenure1y: '每份任职≥1年' };
+let customDraft = [];
+
+const radioVal = (name, fallback = 'any') =>
+  (document.querySelector(`input[name="${name}"]:checked`) || {}).value || fallback;
+const checkedVals = (sel) => [...document.querySelectorAll(`${sel} input:checked`)].map((x) => x.value);
+
+function renderDimPreview() {
+  const el = $('dimHfPreview');
+  if (!el) return;
+  const on = $('dimHfEnabled').checked;
+  const parts = [];
+  const degs = checkedVals('#dimHfDegrees').map((x) => HARD_DEGREE_LABEL[x]);
+  const yrs = checkedVals('#dimHfYears').map((x) => HARD_YEAR_LABEL[x]);
+  const schools = checkedVals('#dimHfSchools').map((x) => HARD_SCHOOL_LABEL_UI[x]);
+  const gender = radioVal('dimHfGender');
+  const jobHop = radioVal('dimHfJobHop');
+  if (degs.length) parts.push(`全日制${degs.join('/')}`);
+  if (yrs.length) parts.push(`年限落在 ${yrs.join('、')}`);
+  if (schools.length) parts.push(`院校 ${schools.join('/')}`);
+  if (gender !== 'any') parts.push(`性别 ${gender === 'male' ? '男' : '女'}`);
+  if (jobHop !== 'any') parts.push(`跳槽 ${HARD_JOB_HOP_LABEL_UI[jobHop]}（全文判定）`);
+  if (!on) { el.textContent = '全局未开启：各岗位用自己的硬门槛设置'; return; }
+  const fast = degs.length || yrs.length || schools.length || gender !== 'any';
+  el.textContent = parts.length
+    ? `全局强制：${parts.join('；')}——不达标直接淘汰${fast ? '，学历/年限/院校/性别可只读首屏与末尾两屏快筛' : ''}；跳槽频率在读取完整简历后判定`
+    : '全局已开启但未配任何门槛，不会淘汰任何人';
+}
+
+/* ---------- 三层权重渲染 ---------- */
+function renderDimGroups(sc) {
+  const desc = config.dimensionDescriptions || {};
+  $('dimGroups').innerHTML = sc.groups.map((g) => `
+    <div class="dim-group" data-group="${esc(g.key)}" data-tag="${esc(g.tag || '')}">
+      <div class="dim-group-head">
+        <span class="dim-group-tag">${esc(g.tag || '分类')}</span>
+        <input class="dim-group-label" data-glabel="${esc(g.key)}" value="${esc(g.label || g.key)}" aria-label="分类名称">
+        <span class="dim-group-w">类权重 <input type="number" class="w-input" data-gweight="${esc(g.key)}" min="0" max="100" step="1" value="${+g.weight || 0}"> %</span>
+        <span class="dim-group-sum" data-gsum="${esc(g.key)}"></span>
+      </div>
+      <div class="dim-rows">
+        ${(g.dims || []).map((d) => `
+          <div class="dim-card dim-row" data-dimkey="${esc(d.key)}">
+            <div class="dim-row-head">
+              <label class="check"><input type="checkbox" class="dim-enable" ${d.enabled !== false ? 'checked' : ''}> 启用</label>
+              <input class="dim-row-label" data-dlabel="${esc(d.key)}" value="${esc(d.label || d.key)}" aria-label="维度名称">
+              <span class="dim-w">类内占比 <input type="number" class="w-input" data-dratio="${esc(d.key)}" min="0" max="100" step="1" value="${+d.ratio || 0}"> %</span>
+              <span class="dim-eff" data-deff="${esc(d.key)}"></span>
+              <span class="dim-meta">${esc((DIM_NOTE[d.key] || {}).note || '内置评分维度')}</span>
+            </div>
+            <details class="dim-desc-fold"><summary>评分说明</summary><textarea class="dim-desc" data-dim="${esc(d.key)}" placeholder="这一维度的评分说明…">${esc(desc[d.key] || '')}</textarea></details>
+          </div>`).join('')}
+      </div>
+    </div>`).join('');
+}
+
+function renderCustomDims() {
+  const box = $('customDimList');
+  if (!customDraft.length) {
+    box.innerHTML = '<p class="hint" style="margin:6px 0 0">暂无自定义维度。内置七维之外想考察的内容（如行业资源、敬业度）可在这里新增。</p>';
+    return;
+  }
+  const gopts = (cur) => [...document.querySelectorAll('#dimGroups .dim-group')]
+    .map((g) => `<option value="${esc(g.dataset.group)}" ${g.dataset.group === cur ? 'selected' : ''}>${esc(g.querySelector('[data-glabel]').value || g.dataset.group)}</option>`).join('');
+  box.innerHTML = customDraft.map((c, i) => `
+    <div class="custom-dim" data-cidx="${i}" data-ckey="${esc(c.key)}">
+      <div class="custom-dim-head">
+        <input data-cfield="label" value="${esc(c.label || '')}" placeholder="维度名称" aria-label="维度名称">
+        <select data-cfield="group" aria-label="归属分类">${gopts(c.group)}</select>
+        <select data-cfield="mode" aria-label="判定方式">
+          <option value="keyword" ${c.mode !== 'evidence' ? 'selected' : ''}>事实型 · 关键词</option>
+          <option value="evidence" ${c.mode === 'evidence' ? 'selected' : ''}>特质型 · 行为证据</option>
+        </select>
+        <span class="dim-w">类内占比 <input type="number" class="w-input" data-cfield="ratio" min="0" max="100" step="1" value="${+c.ratio || 0}"> %</span>
+        <span class="dim-eff" data-deff="${esc(c.key)}"></span>
+        <label class="check"><input type="checkbox" data-cfield="enabled" ${c.enabled !== false ? 'checked' : ''}> 启用</label>
+        <button class="btn tiny ghost" data-cdel="${i}">删除</button>
+      </div>
+      <div class="custom-dim-body">
+        <label>命中词（每行一组，组内用 <code>|</code> 分隔同义词；特质型留空即用内置行为证据词）
+          <textarea data-cfield="words" rows="2" placeholder="行业资源|客户资源&#10;从0到1|主导">${esc((c.words || []).join('\n'))}</textarea></label>
+        <div class="cd-thresh">
+          <span>A 需命中 <input type="number" class="w-input" data-cfield="gradeA" min="1" max="20" step="1" value="${+c.gradeA || 3}"> 项</span>
+          <span>B 需命中 <input type="number" class="w-input" data-cfield="gradeB" min="1" max="20" step="1" value="${+c.gradeB || 1}"> 项</span>
+          <span class="hint">达不到 B 一律记 C，不产生 D/E、不参与一票否决</span>
+        </div>
+      </div>
+    </div>`).join('');
+}
+
+// 把自定义维度 DOM 的当前值同步回内存草稿（新增/删除/保存前调用）
+function syncCustomFromDom() {
+  document.querySelectorAll('#customDimList .custom-dim').forEach((c) => {
+    const i = +c.dataset.cidx;
+    if (!customDraft[i]) return;
+    const get = (f) => c.querySelector(`[data-cfield="${f}"]`);
+    Object.assign(customDraft[i], {
+      label: get('label').value.trim() || '自定义维度',
+      group: get('group').value,
+      mode: get('mode').value,
+      ratio: Math.max(0, +get('ratio').value || 0),
+      enabled: get('enabled').checked,
+      words: get('words').value.split('\n').map((s) => s.trim()).filter(Boolean),
+      gradeA: Math.max(1, +get('gradeA').value || 3),
+      gradeB: Math.max(1, +get('gradeB').value || 1),
+      soft: get('mode').value === 'evidence',
+    });
+  });
+}
+
+function collectScoring() {
+  const groups = [];
+  document.querySelectorAll('#dimGroups .dim-group').forEach((g) => {
+    const dims = [];
+    g.querySelectorAll('.dim-row').forEach((r) => {
+      dims.push({
+        key: r.dataset.dimkey,
+        label: r.querySelector('[data-dlabel]').value.trim() || r.dataset.dimkey,
+        ratio: Math.max(0, +r.querySelector('[data-dratio]').value || 0),
+        enabled: r.querySelector('.dim-enable').checked,
+        builtin: true,
+      });
+    });
+    groups.push({
+      key: g.dataset.group,
+      label: g.querySelector('[data-glabel]').value.trim() || g.dataset.group,
+      weight: Math.max(0, +g.querySelector('[data-gweight]').value || 0),
+      tag: g.dataset.tag || '',
+      dims,
+    });
+  });
+  return { version: 1, groups, customDimensions: customDraft.map((c) => ({ ...c })) };
+}
+
+/* ---------- 动态冰山模型：色带高度 = 最终权重，水面线 = 冰山上/下权重分界 ---------- */
+const ICE_TOP = 20, ICE_BOTTOM = 390, ICE_UP_X = 26, ICE_UP_W = 268, ICE_DOWN_X = 16, ICE_DOWN_W = 288;
+
+function icebergBands(sc) {
+  const groupSum = sc.groups.reduce((a, g) => a + (+g.weight || 0), 0);
+  const out = [];
+  for (const g of sc.groups) {
+    const down = /冰山下|水下|潜/.test(g.tag || '') || g.key === 'potential';
+    const members = (g.dims || []).filter((d) => d.enabled !== false)
+      .map((d) => ({ key: d.key, label: d.label || d.key, ratio: d.ratio }))
+      .concat(sc.customDimensions.filter((c) => c.enabled !== false && c.group === g.key)
+        .map((c) => ({ key: c.key, label: c.label || c.key, ratio: c.ratio, custom: true })));
+    const rs = members.reduce((a, m) => a + (+m.ratio || 0), 0);
+    for (const m of members) {
+      const eff = groupSum > 0 && rs > 0 ? (g.weight / groupSum) * (m.ratio / rs) * 100 : 0;
+      if (eff > 0) out.push({ key: m.key, label: m.label, eff, side: down ? 'down' : 'up', groupLabel: g.label || g.key, custom: !!m.custom });
+    }
+  }
+  return out.sort((a, b) => (a.side === b.side ? 0 : a.side === 'up' ? -1 : 1));
+}
+
+function renderIceberg(sc) {
+  const box = $('icebergSvg');
+  if (!box) return;
+  const bands = icebergBands(sc);
+  const usable = ICE_BOTTOM - ICE_TOP;
+  const total = bands.reduce((a, b) => a + b.eff, 0) || 100;
+  // 高度分配：按「冰山上 / 冰山下」两侧各自的总权重切分可用高度，保证水面线位置
+  // 严格等于两类的权重分界；每侧内部 = 最小可读高度 + 按权重分配的剩余空间。
+  // 自定义维度给 20px 下限并强制画文字，避免小权重维度变成一条看不见的空白色带。
+  const minOf = (b) => (b.custom ? 20 : 9);
+  const bySide = { up: [], down: [] };
+  bands.forEach((b, i) => bySide[b.side].push(i));
+  const heights = new Array(bands.length).fill(0);
+  for (const side of ['up', 'down']) {
+    const idxs = bySide[side];
+    if (!idxs.length) continue;
+    const sideEff = idxs.reduce((a, i) => a + bands[i].eff, 0);
+    const space = usable * sideEff / total;
+    const mins = idxs.map((i) => minOf(bands[i]));
+    const minSum = mins.reduce((a, b) => a + b, 0);
+    if (minSum >= space) {
+      idxs.forEach((i, j) => { heights[i] = space * mins[j] / minSum; });
+    } else {
+      const extra = space - minSum;
+      idxs.forEach((i, j) => {
+        heights[i] = mins[j] + extra * (sideEff ? bands[i].eff / sideEff : 1 / idxs.length);
+      });
+    }
+  }
+  let y = ICE_TOP;
+  let upCount = 0, downCount = 0;
+  const rects = bands.map((b, i) => {
+    const h = heights[i];
+    const up = b.side === 'up';
+    const seq = up ? upCount++ : downCount++;
+    const x = up ? ICE_UP_X : ICE_DOWN_X;
+    const w = up ? ICE_UP_W : ICE_DOWN_W;
+    const fill = b.custom ? 'var(--surface-3)' : (seq % 2 ? (up ? 'var(--indigo-bg)' : 'var(--lilac-bg)') : 'var(--surface)');
+    const stroke = up ? 'var(--indigo-bd)' : 'var(--lilac-bd)';
+    const dash = b.custom ? ' stroke-dasharray="4 2" stroke-width="1.4"' : ' stroke-width="0.8"';
+    const pct = b.eff.toFixed(1);
+    // 自定义维度无论多窄都标出名称与百分比；其余色带太窄时省略文字避免重叠。
+    const label = (h >= 17 || b.custom)
+      ? `<text x="${x + 9}" y="${y + h / 2 + 4}" font-size="12" fill="var(--text)">${esc((b.custom ? '+ ' : '') + b.label)}</text>
+         <text x="${x + w - 9}" y="${y + h / 2 + 4}" font-size="12" font-weight="500" text-anchor="end" fill="${up ? 'var(--indigo-d)' : 'var(--lilac)'}">${pct}%</text>`
+      : '';
+    const s = `<g class="ice-band" data-icekey="${esc(b.key)}">
+      <title>${esc(b.label)} ${pct}% · ${esc(b.groupLabel)}${b.custom ? ' · 自定义维度' : ''}</title>
+      <rect x="${x}" y="${y.toFixed(1)}" width="${w}" height="${h.toFixed(1)}" rx="3" fill="${fill}" stroke="${stroke}"${dash}/>
+      ${label}
+    </g>`;
+    y += h;
+    return s;
+  }).join('');
+  const waterY = ICE_TOP + bands.reduce((a, b, i) => a + (b.side === 'up' ? heights[i] : 0), 0);
+  box.innerHTML = `<svg viewBox="0 0 320 430" width="100%" role="img" aria-label="考察维度冰山模型">
+    <title>考察维度冰山模型</title><desc>色带高度表示各维度最终权重，水面线区分冰山上与冰山下维度。</desc>
+    ${rects}
+    <line x1="8" y1="${waterY.toFixed(1)}" x2="312" y2="${waterY.toFixed(1)}" stroke="var(--indigo)" stroke-width="1.4" stroke-dasharray="6 4"/>
+    <text x="8" y="${(waterY - 6).toFixed(1)}" font-size="11" fill="var(--indigo-d)">水面</text>
+  </svg>`;
+  const upW = bands.filter((b) => b.side === 'up').reduce((a, b) => a + b.eff, 0);
+  const downW = bands.filter((b) => b.side === 'down').reduce((a, b) => a + b.eff, 0);
+  const customBands = bands.filter((b) => b.custom);
+  const customW = customBands.reduce((a, b) => a + b.eff, 0);
+  const customTxt = customBands.length
+    ? `；自定义 ${customBands.length} 个合计 ${customW.toFixed(1)}%（${customBands.map((b) => `${b.label} ${b.eff.toFixed(1)}%`).join('、')}）`
+    : '';
+  $('icebergSummary').textContent = `冰山上 ${upW.toFixed(1)}% · 冰山下 ${downW.toFixed(1)}% · 共 ${bands.length} 个维度${customTxt}。悬停色带可定位左侧对应配置；窄色带有最小可读高度，以百分比数字为准。`;
+}
+
+function setIceHover(key) {
+  document.querySelectorAll('.ice-hover').forEach((x) => x.classList.remove('ice-hover'));
+  document.querySelectorAll('.ice-active').forEach((x) => x.classList.remove('ice-active'));
+  if (!key) return;
+  document.querySelectorAll('#dimGroups .dim-row, #customDimList .custom-dim').forEach((el) => {
+    if ((el.dataset.dimkey || el.dataset.ckey) === key) el.classList.add('ice-hover');
+  });
+  document.querySelectorAll('#icebergSvg .ice-band').forEach((el) => {
+    if (el.dataset.icekey === key) el.classList.add('ice-active');
+  });
+}
+
+$('icebergSvg').addEventListener('mouseover', (e) => {
+  const g = e.target.closest('.ice-band');
+  setIceHover(g ? g.dataset.icekey : '');
+});
+$('icebergSvg').addEventListener('mouseleave', () => setIceHover(''));
+$('icebergSvg').addEventListener('click', (e) => {
+  const g = e.target.closest('.ice-band');
+  if (!g) return;
+  const key = g.dataset.icekey;
+  const el = [...document.querySelectorAll('#dimGroups .dim-row, #customDimList .custom-dim')]
+    .find((x) => (x.dataset.dimkey || x.dataset.ckey) === key);
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  setIceHover(key);
+  setTimeout(() => setIceHover(''), 1600);
+});
+
+// 实时权重校验 + 每个维度的最终权重预览（与后端 resolveScoring 同口径）
+function renderScoringCheck() {
+  const sc = collectScoring();
+  const groupSum = sc.groups.reduce((a, g) => a + g.weight, 0);
+  const lines = [];
+  let customEffSum = 0;
+  for (const g of sc.groups) {
+    const customs = sc.customDimensions.filter((c) => c.enabled !== false && c.group === g.key);
+    const members = g.dims.filter((d) => d.enabled !== false).concat(customs);
+    const rs = members.reduce((a, m) => a + (+m.ratio || 0), 0);
+    const el = document.querySelector(`[data-gsum="${g.key}"]`);
+    if (el) {
+      // 有自定义维度时合计必然 >100（相对份额），这是正常的归一化口径，不再提示「建议 100」。
+      const cRatio = customs.reduce((a, c) => a + (+c.ratio || 0), 0);
+      el.textContent = customs.length
+        ? `类内相对份额 ${rs}%（含自定义 ${cRatio}，按比例归一化）`
+        : `类内合计 ${rs}%${Math.abs(rs - 100) > 0.5 ? '（建议 100）' : ' ✓'}`;
+    }
+    for (const m of members) {
+      const eff = groupSum > 0 && rs > 0 ? (g.weight / groupSum) * (m.ratio / rs) * 100 : 0;
+      const t = document.querySelector(`[data-deff="${m.key}"]`);
+      if (t) t.textContent = `最终 ${eff.toFixed(1)}%`;
+      if (customs.some((c) => c.key === m.key)) customEffSum += eff;
+    }
+  }
+  lines.push(`类权重合计 ${groupSum}%${Math.abs(groupSum - 100) > 0.5 ? '（引擎会按比例归一化）' : ' ✓'}`);
+  if (sc.customDimensions.length) {
+    lines.push(`自定义维度 ${sc.customDimensions.length} 个，合计真实权重 ${customEffSum.toFixed(1)}%（会稀释内置七维）`);
+  }
+  $('dimWeightCheck').textContent = lines.join(' · ');
+  renderIceberg(sc);
+  return groupSum;
+}
+
+function loadDimensionsTab() {
+  const hf = config.hardFilter || freshHardFilter();
+  // 先清空所有复选/单选，避免重复切入残留
+  document.querySelectorAll('#dimHfDegrees input, #dimHfYears input, #dimHfSchools input').forEach((c) => { c.checked = false; });
+  $('dimHfEnabled').checked = !!hf.enabled;
+  (hf.degrees || []).forEach((d) => {
+    const c = document.querySelector(`#dimHfDegrees input[value="${d}"]`); if (c) c.checked = true;
+  });
+  (hf.yearRanges || []).forEach((y) => {
+    const c = document.querySelector(`#dimHfYears input[value="${y}"]`); if (c) c.checked = true;
+  });
+  (hf.schools || []).forEach((s) => {
+    const c = document.querySelector(`#dimHfSchools input[value="${s}"]`); if (c) c.checked = true;
+  });
+  const gr = document.querySelector(`input[name="dimHfGender"][value="${hf.gender || 'any'}"]`);
+  if (gr) gr.checked = true;
+  const jr = document.querySelector(`input[name="dimHfJobHop"][value="${hf.jobHop || 'any'}"]`);
+  if (jr) jr.checked = true;
+  $('dimHfGenderSelector').value = hf.genderSelector || '';
+  renderDimPreview();
+
+  const sc = (config.scoringConfig && Array.isArray(config.scoringConfig.groups))
+    ? JSON.parse(JSON.stringify(config.scoringConfig)) : SCORING_DEFAULT();
+  customDraft = Array.isArray(sc.customDimensions) ? sc.customDimensions : [];
+  renderDimGroups(sc);
+  renderCustomDims();
+  renderScoringCheck();
+  $('dimSaved').textContent = '';
+  $('dimHfSaved').textContent = '';
+}
+
+document.querySelectorAll('#dimHfDegrees input, #dimHfYears input, #dimHfSchools input, input[name="dimHfGender"], input[name="dimHfJobHop"]').forEach((c) => {
+  c.addEventListener('change', renderDimPreview);
+});
+$('dimHfEnabled').addEventListener('change', renderDimPreview);
+$('dimGroups').addEventListener('input', renderScoringCheck);
+$('dimGroups').addEventListener('change', renderScoringCheck);
+$('customDimList').addEventListener('input', () => { syncCustomFromDom(); renderScoringCheck(); });
+$('customDimList').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cdel]');
+  if (!b) return;
+  syncCustomFromDom();
+  customDraft.splice(+b.dataset.cdel, 1);
+  renderCustomDims();
+  renderScoringCheck();
+});
+$('btnAddCustomDim').addEventListener('click', () => {
+  syncCustomFromDom();
+  const group = (config.scoringConfig?.groups?.[0] || {}).key || 'potential';
+  customDraft.push({
+    key: `custom_${Date.now().toString(36)}`, label: '新维度', group,
+    mode: 'keyword', ratio: 10, enabled: true, words: [], gradeA: 3, gradeB: 1, soft: false,
+  });
+  renderCustomDims();
+  renderScoringCheck();
+});
+
+$('btnSaveDimHf').addEventListener('click', async () => {
+  config.hardFilter = {
+    enabled: $('dimHfEnabled').checked,
+    degrees: checkedVals('#dimHfDegrees'),
+    yearRanges: checkedVals('#dimHfYears'),
+    schools: checkedVals('#dimHfSchools'),
+    gender: radioVal('dimHfGender'),
+    jobHop: radioVal('dimHfJobHop'),
+    genderSelector: $('dimHfGenderSelector').value.trim(),
+  };
+  await api.post('/api/config', { hardFilter: config.hardFilter });
+  $('dimHfSaved').textContent = '已保存 ✓';
+  pushLog({ level: 'info', msg: config.hardFilter.enabled ? '全局硬门槛已保存，强制所有岗位' : '全局硬门槛已关闭，各岗位用自己的设置' });
+  setTimeout(() => { $('dimHfSaved').textContent = ''; }, 3000);
+});
+
+$('btnSaveDims').addEventListener('click', async () => {
+  syncCustomFromDom();
+  const sc = collectScoring();
+  const groupSum = sc.groups.reduce((a, g) => a + g.weight, 0);
+  if (Math.abs(groupSum - 100) > 0.5 && !confirm(`类权重合计为 ${groupSum}%，引擎会按比例归一化到 100%。仍要保存吗？`)) return;
+  const desc = {};
+  document.querySelectorAll('.dim-desc').forEach((t) => { desc[t.dataset.dim] = t.value; });
+  config.scoringConfig = sc;
+  config.dimensionDescriptions = desc;
+  await api.post('/api/config', { scoringConfig: sc, dimensionDescriptions: desc });
+  $('dimSaved').textContent = '已保存 ✓';
+  pushLog({ level: 'info', msg: `评分配置已保存（${sc.groups.length} 类 / ${sc.customDimensions.length} 个自定义维度），历史分数不可与新结果直接横向比较` });
+  setTimeout(() => { $('dimSaved').textContent = ''; }, 3000);
+});
+
+$('btnResetDims').addEventListener('click', async () => {
+  if (!confirm('恢复为评分技能标准的默认配置？三层权重、自定义维度、维度说明文字都会被覆盖。')) return;
+  const sc = SCORING_DEFAULT();
+  const defaults = {};
+  DIM_META.forEach((m) => { defaults[m.key] = m.def; });
+  config.scoringConfig = sc;
+  config.dimensionDescriptions = defaults;
+  await api.post('/api/config', { scoringConfig: sc, dimensionDescriptions: defaults });
+  loadDimensionsTab();
+  pushLog({ level: 'info', msg: '评分配置与维度说明已恢复技能默认' });
+});
+
+/* ============================================================
+   岗位编辑抽屉（二级分区：基础 / 评分口径 / 硬门槛 / 高级）
+   ============================================================ */
+function setPosDrawerTab(key) {
+  document.querySelectorAll('#pdTabs .dtab').forEach((b) => b.classList.toggle('active', b.dataset.pdtab === key));
+  document.querySelectorAll('#posDrawer .dpane').forEach((p) => p.classList.toggle('active', p.dataset.pdpane === key));
+  const body = document.querySelector('#posDrawer .drawer-body');
+  if (body) body.scrollTop = 0;
+}
+$('pdTabs').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-pdtab]');
+  if (b) setPosDrawerTab(b.dataset.pdtab);
+});
+
 function openPosDrawer(jobId, isNew = false) {
   const pos = config.positions.find((x) => x.jobId === jobId);
   if (!pos) return;
@@ -1218,11 +1670,37 @@ function openPosDrawer(jobId, isNew = false) {
   $('pdJobName').value = pos.jobName || '';
   $('pdGroup').value = pos.group || '';
   $('pdJobType').value = pos.jobType || 'tech';
+  $('pdKeywordDirection').value = '';
+  resetAiKeywordSuggestions();
   $('pdEnabled').checked = pos.enabled !== false;
   $('pdJd').value = pos.jdText || '';
   $('pdVetoRules').value = pos.vetoRules || '';
   setKwControls(pos.kwGate ?? KW_DEFAULT.gate, pos.kwBonus ?? KW_DEFAULT.bonus, pos.kwPenalty ?? 25, pos.kwFloor ?? 25);
   $('pdIndustryVeto').checked = !!pos.industryVeto;
+  // 硬门槛回填：字段与「评分配置」页全局硬门槛完全一致
+  const hf = { ...freshHardFilter(), ...(pos.hardFilter || {}) };
+  const globalOn = !!(config.hardFilter && config.hardFilter.enabled);
+  // 全局开启时展示生效中的全局规则（只读），避免岗位页与全局页显示两套内容
+  const shown = globalOn ? { ...freshHardFilter(), ...(config.hardFilter || {}) } : hf;
+  $('pdHardFilterEnabled').checked = !!shown.enabled;
+  $('pdHardFilterEnabled').disabled = globalOn;
+  $('pdHardFilterGlobalNote').classList.toggle('hidden', !globalOn);
+  for (const [sel, vals] of [
+    ['#pdHardDegrees', shown.degrees], ['#pdHardYears', shown.yearRanges], ['#pdHardSchools', shown.schools],
+  ]) {
+    document.querySelectorAll(`${sel} input[type=checkbox]`).forEach((c) => {
+      c.checked = (vals || []).includes(c.value);
+      c.disabled = globalOn;
+    });
+  }
+  for (const [name, val] of [['pdHfGender', shown.gender], ['pdHfJobHop', shown.jobHop]]) {
+    const r = document.querySelector(`input[name="${name}"][value="${val || 'any'}"]`);
+    if (r) r.checked = true;
+    document.querySelectorAll(`input[name="${name}"]`).forEach((x) => { x.disabled = globalOn; });
+  }
+  $('pdHfGenderSelector').value = shown.genderSelector || '';
+  $('pdHfGenderSelector').disabled = globalOn;
+  renderHardFilterPreview(shown, globalOn);
   $('pdCompare').checked = !!pos.inComparison;
   // 对比目标多选
   const sel = $('pdCompareTargets');
@@ -1234,6 +1712,7 @@ function openPosDrawer(jobId, isNew = false) {
   // 历史
   $('pdHistory').style.display = 'none';
   $('pdHistoryBody').innerHTML = '';
+  setPosDrawerTab('basic');
   $('posDrawerMask').classList.add('on');
   $('posDrawer').classList.add('on');
 }
@@ -1256,6 +1735,80 @@ function renderKeywordChips() {
     });
   });
 }
+
+let aiKeywordSuggestions = [];
+function resetAiKeywordSuggestions() {
+  aiKeywordSuggestions = [];
+  $('pdKeywordSuggestions').innerHTML = '';
+  $('pdKeywordSuggestions').classList.add('hidden');
+  $('pdKeywordAiActions').classList.add('hidden');
+  $('pdKeywordAiStatus').classList.add('hidden');
+  $('pdKeywordAiStatus').textContent = '';
+}
+function renderAiKeywordSuggestions(items) {
+  const box = $('pdKeywordSuggestions');
+  box.innerHTML = items.map((word, i) => `<label class="kw-ai-option"><input type="checkbox" data-ai-index="${i}" checked><span>${esc(word)}</span></label>`).join('');
+  box.classList.toggle('hidden', !items.length);
+  $('pdKeywordAiActions').classList.toggle('hidden', !items.length);
+}
+$('btnAiKeywords').addEventListener('click', async () => {
+  const jobName = $('pdJobName').value.trim();
+  const jdText = $('pdJd').value.trim();
+  const direction = $('pdKeywordDirection').value.trim();
+  const status = $('pdKeywordAiStatus');
+  const button = $('btnAiKeywords');
+  if (!jobName && !jdText && !direction) {
+    status.textContent = '请先填写岗位名称、JD，或补充一个岗位方向。';
+    status.classList.remove('hidden');
+    return;
+  }
+  button.disabled = true;
+  button.textContent = '正在生成…';
+  status.textContent = '正在根据岗位信息整理关键词建议…';
+  status.classList.remove('hidden');
+  $('pdKeywordSuggestions').classList.add('hidden');
+  $('pdKeywordAiActions').classList.add('hidden');
+  try {
+    const result = await api.post('/api/positions/suggest-keywords', {
+      jobName, jdText, direction, jobType: $('pdJobType').value,
+      existingKeywords: posState.drawer.keywords,
+    });
+    if (!result.ok) throw new Error(result.error || '生成失败');
+    if (result.needDirection || !result.keywords?.length) {
+      status.textContent = `岗位信息还不足以确定关键词方向${result.reason ? `：${result.reason}` : '。请补充方向后再生成。'}`;
+      status.classList.remove('hidden');
+      return;
+    }
+    const existing = new Set(posState.drawer.keywords.map((x) => x.toLocaleLowerCase()));
+    aiKeywordSuggestions = result.keywords.filter((x) => !existing.has(x.toLocaleLowerCase()));
+    if (!aiKeywordSuggestions.length) {
+      status.textContent = '生成的关键词都已在列表中，没有新增建议。';
+      status.classList.remove('hidden');
+      return;
+    }
+    status.textContent = '请检查建议并勾选要加入的词；确认后仍需点击岗位「保存」。';
+    status.classList.remove('hidden');
+    renderAiKeywordSuggestions(aiKeywordSuggestions);
+  } catch (e) {
+    status.textContent = e.message || '生成失败，请检查模型配置和网络后重试。';
+    status.classList.remove('hidden');
+  } finally {
+    button.disabled = false;
+    button.textContent = 'AI 帮我补充';
+  }
+});
+$('btnAddAiKeywords').addEventListener('click', () => {
+  const selected = [...$('pdKeywordSuggestions').querySelectorAll('input[data-ai-index]:checked')]
+    .map((el) => aiKeywordSuggestions[+el.dataset.aiIndex]).filter(Boolean);
+  const known = new Set(posState.drawer.keywords.map((x) => x.toLocaleLowerCase()));
+  for (const word of selected) {
+    const key = word.toLocaleLowerCase();
+    if (!known.has(key)) { posState.drawer.keywords.push(word); known.add(key); }
+  }
+  renderKeywordChips();
+  resetAiKeywordSuggestions();
+});
+$('btnClearAiKeywords').addEventListener('click', resetAiKeywordSuggestions);
 
 /* ---------------- 关键词契合度：进度条 ---------------- */
 const KW_PENALTY_MAX = 40;
@@ -1302,6 +1855,44 @@ function renderKwControls() {
   preview.className = 'hint kw-preview-on';
   preview.textContent = `当前口径：${parts.join('；')}。`;
 }
+
+/** 从岗位抽屉读出完整硬门槛，字段与全局/后端一致 */
+function readPosHardFilter() {
+  return {
+    enabled: $('pdHardFilterEnabled').checked,
+    degrees: checkedVals('#pdHardDegrees'),
+    yearRanges: checkedVals('#pdHardYears'),
+    schools: checkedVals('#pdHardSchools'),
+    gender: radioVal('pdHfGender'),
+    jobHop: radioVal('pdHfJobHop'),
+    genderSelector: $('pdHfGenderSelector').value.trim(),
+  };
+}
+
+/** 口径预览与「评分配置」页全局硬门槛保持一致 */
+function renderHardFilterPreview(hf, isGlobal) {
+  const el = $('pdHardFilterPreview');
+  if (!el) return;
+  const degs = (hf?.degrees || []).map((d) => HARD_DEGREE_LABEL[d]).filter(Boolean);
+  const yrs = (hf?.yearRanges || []).map((y) => HARD_YEAR_LABEL[y]).filter(Boolean);
+  const schools = (hf?.schools || []).map((s) => HARD_SCHOOL_LABEL_UI[s]).filter(Boolean);
+  const parts = [];
+  if (degs.length) parts.push(`全日制${degs.join('/')}`);
+  if (yrs.length) parts.push(`年限落在 ${yrs.join('、')}`);
+  if (schools.length) parts.push(`院校 ${schools.join('/')}`);
+  if (hf?.gender && hf.gender !== 'any') parts.push(`性别 ${hf.gender === 'male' ? '男' : '女'}`);
+  if (hf?.jobHop && hf.jobHop !== 'any') parts.push(`跳槽 ${HARD_JOB_HOP_LABEL_UI[hf.jobHop] || hf.jobHop}（全文判定）`);
+  const head = isGlobal ? '全局规则：' : (hf?.enabled ? '本岗位：' : '（未开启）');
+  const fast = degs.length || yrs.length || schools.length || (hf?.gender && hf.gender !== 'any');
+  el.textContent = parts.length
+    ? `${head}${parts.join('；')}——不达标直接淘汰${fast ? '，学历/年限/院校/性别可只读首屏与末尾两屏快筛' : ''}；跳槽频率在读取完整简历后判定`
+    : `${head}未配置具体门槛，开启后也不会淘汰任何人`;
+}
+
+document.querySelectorAll('#pdHardDegrees input, #pdHardYears input, #pdHardSchools input, input[name="pdHfGender"], input[name="pdHfJobHop"]').forEach((c) => {
+  c.addEventListener('change', () => renderHardFilterPreview(readPosHardFilter(), false));
+});
+$('pdHardFilterEnabled').addEventListener('change', () => renderHardFilterPreview(readPosHardFilter(), false));
 
 $('pdKwGate').addEventListener('input', renderKwControls);
 $('pdKwBonus').addEventListener('input', renderKwControls);
@@ -1361,6 +1952,10 @@ $('btnPosDrawerSave').addEventListener('click', async () => {
   pos.kwPenalty = +$('pdKwPenalty').value;
   pos.kwFloor = +$('pdKwFloor').value;
   pos.industryVeto = $('pdIndustryVeto').checked;
+  // 全局硬门槛开启时控件为只读展示，不把全局规则反写进岗位级配置
+  if (!(config.hardFilter && config.hardFilter.enabled)) {
+    pos.hardFilter = readPosHardFilter();
+  }
   pos.vetoRules = $('pdVetoRules').value;
   pos.inComparison = $('pdCompare').checked;
   pos.keywords = [...posState.drawer.keywords];

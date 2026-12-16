@@ -9,8 +9,10 @@
 // 与技能完全一致的部分：等级映射 A=100/B=85/C=70/D=50/E=0、7 维权重、加权公式、否决项定义。
 //
 // 对技能做的三处必要适配（技能是给 AI 看的，程序必须把弹性判断改成确定性判断）：
-//   1) 合规适配：年龄、院校层次、性别、婚育、籍贯、民族、外貌一律不参与任何维度（就业歧视风险）。
+//   1) 合规适配（仅约束「七维评分」）：年龄、院校层次、性别、婚育、籍贯、民族、外貌一律不参与评分维度。
 //      学历只对照 JD 明确要求，不按「985/211」或「专科及以下」绝对淘汰。
+//      另有一层「全局硬门槛」是使用者显式开启的前置淘汰（院校 / 性别等），与七维评分相互独立，
+//      其岗位客观要求与合规责任由使用者自行确认并承担；本引擎不替使用者做合规判断。
 //   2) 否决从严：技能的否决标准（如「统招专科及以下」）在无 JD 上下文时会误杀，
 //      这里改为「JD 明确要求了 X 且候选人明确不满足 X」才否决，有疑虑时降分而不否决。
 //   3) 输入适配：输入是 Boss 在线简历文本（信息量有限），信息缺失的维度一律选保守等级 C 并降置信度。
@@ -47,6 +49,365 @@ const DIM_LABEL = {
 
 // 技能标准阈值（当前项目默认 90/72/55，略严于技能标准；配置页可改）
 const SKILL_THRESHOLDS = { A: 90, B: 70, C: 50 };
+
+// ---------------------------------------------------------------- 简历评分配置（两层权重 + 自定义维度）
+// 技能标准本身就是两层：维度一 基础情况 20%、维度二 专业情况 50%、维度三 潜力 30%，
+// 类内再按 30/35/35 等比例拆到子项，展开后正好等于 WEIGHTS。
+// 配置结构（config.scoringConfig）：
+//   { version, groups:[{key,label,weight,tag,dims:[{key,label,ratio,enabled,builtin}]}],
+//     customDimensions:[{key,label,group,ratio,enabled,mode,words,excludes,gradeA,gradeB,soft,desc}] }
+// 最终权重 = 类权重 / 类权重合计 × 维度 ratio / 类内有效 ratio 合计（合计恒为 1）。
+// 停用维度不参与，其占比自动回摊给同类其余维度；自定义维度按 key 合并进有效维度集。
+function resolveScoring(sc) {
+  const valid = sc && Array.isArray(sc.groups) && sc.groups.length ? sc : null;
+  const fallback = () => ({
+    version: 0, keys: [...DIMS], weights: { ...WEIGHTS }, labels: { ...DIM_LABEL },
+    customDefs: {}, softKeys: new Set(), groups: [],
+  });
+  if (!valid) return fallback();
+
+  const customs = Array.isArray(valid.customDimensions) ? valid.customDimensions : [];
+  const groupSum = valid.groups.reduce((a, g) => a + (Math.max(0, +g.weight) || 0), 0);
+  const weights = {}, labels = {}, customDefs = {}, softKeys = new Set(), keys = [], groups = [];
+  for (const g of valid.groups) {
+    if (!g || !Array.isArray(g.dims)) continue;
+    const gw = groupSum > 0 ? (Math.max(0, +g.weight) || 0) / groupSum : 0;
+    const members = [];
+    for (const d of g.dims) {
+      if (!d || d.enabled === false || !d.key) continue;
+      members.push({ key: d.key, label: d.label || d.key, ratio: Math.max(0, +d.ratio) || 0 });
+    }
+    for (const c of customs) {
+      if (!c || c.enabled === false || !c.key || c.group !== g.key) continue;
+      members.push({ key: c.key, label: c.label || c.key, ratio: Math.max(0, +c.ratio) || 0, def: c });
+    }
+    const ratioSum = members.reduce((a, m) => a + m.ratio, 0);
+    for (const m of members) {
+      weights[m.key] = ratioSum > 0 ? gw * (m.ratio / ratioSum) : 0;
+      labels[m.key] = m.label;
+      keys.push(m.key);
+      if (m.def) {
+        customDefs[m.key] = m.def;
+        if (m.def.mode !== 'keyword' || m.def.soft) softKeys.add(m.key);
+      }
+    }
+    groups.push({ key: g.key, label: g.label, weight: +g.weight || 0, tag: g.tag || '', memberKeys: members.map((m) => m.key) });
+  }
+  if (!keys.length) return fallback();
+  return { version: +valid.version || 1, keys, weights, labels, customDefs, softKeys, groups };
+}
+
+// 特质型自定义维度的默认「行为证据词」：复用内置抗压能力的判定口径——
+// 不看形容词，看动词、角色、长期投入与归因。自评形容词所在行整行剔除后再统计。
+const DEFAULT_EVIDENCE_WORDS = [
+  '主导', '牵头', '独立负责', '从0到1', '从0到一', '从零到一', '主动承担',
+  'On-Call', 'oncall', '救火', '线上故障', '灾备', '值守', '应急响应',
+  '复盘', '归因', '连续任职', '长期负责', '并行推进', '攻坚', '全流程负责',
+];
+const DEFAULT_EXCLUDE_WORDS = [
+  '责任心强', '工作敬业', '吃苦耐劳', '认真负责', '积极主动', '热爱工作',
+  '任劳任怨', '敬业精神', '有责任心', '有敬业', '抗压能力强', '勤奋',
+];
+
+/**
+ * 自定义维度打分（行为证据规则，零 LLM 依赖）。
+ * - mode='keyword' 事实型：命中词按组计数（| 分隔同义词，组内任一命中算一次）。
+ * - mode='evidence' 特质型：先剔除自评形容词所在行，再统计行为证据词；标低置信度。
+ * gradeA / gradeB 为命中数阈值；达不到 gradeB 一律保守取 C（不产生 D/E，不参与负面淘汰）。
+ */
+function gradeCustomDimension(raw, def) {
+  const d = def || {};
+  const mode = d.mode === 'keyword' ? 'keyword' : 'evidence';
+  const words = Array.isArray(d.words) && d.words.length
+    ? d.words : (mode === 'evidence' ? DEFAULT_EVIDENCE_WORDS : []);
+  const excludes = Array.isArray(d.excludes) && d.excludes.length
+    ? d.excludes : (mode === 'evidence' ? DEFAULT_EXCLUDE_WORDS : []);
+  const lines = String(raw || '').split('\n');
+  const cleaned = lines.filter((l) => !excludes.some((x) => String(x).trim() && l.includes(String(x).trim()))).join('\n');
+  const hits = [];
+  for (const w of words) {
+    const alts = String(w || '').split(/[|｜]/).map((x) => x.trim()).filter(Boolean);
+    if (alts.some((a) => cleaned.includes(a))) hits.push(String(w).trim());
+  }
+  const a = Math.max(1, +d.gradeA || 3);
+  const b = Math.max(1, +d.gradeB || 1);
+  const grade = hits.length >= a ? 'A' : (hits.length >= b ? 'B' : 'C');
+  const lowConfidence = mode === 'evidence';
+  const label = d.label || '自定义维度';
+  const hitText = hits.slice(0, 4).join('、') || '无';
+  const note = `${mode === 'evidence' ? '行为证据' : '关键词'}命中 ${hits.length} 项：${hitText}`;
+  return {
+    grade,
+    note,
+    rationale: lowConfidence ? `${note}；软信号，判定深度低于内置维度，仅供参考` : note,
+    advantage: hits.length ? `${label}证据：${hitText}` : '',
+    disadvantage: hits.length ? '' : `${label}：未提取到可验证的行为/事实证据`,
+    lowConfidence,
+    hits,
+  };
+}
+
+// ---------------------------------------------------------------- 硬门槛筛选
+// 与七维评分完全独立的「前置淘汰」层：岗位或全局开启后，学历/年限任一不达标即淘汰。
+// 口径（用户确认）：
+//   - 学历：专科/本科/硕士/博士四档，每档自带「全日制」要求；按段解析教育经历，
+//     只要有一段「全日制 + 学历达门槛」就通过（非全硕士但有全日制本科 → 通过）。
+//     明确写了非全日制/自考/成教/函授/网络教育的段不算全日制；OCR 没读到标记时按全日制处理。
+//   - 年限：区间多选（1-3/3-5/5-8/8-10/10+），年限必须落在所选区间之一，超出或不足都淘汰。
+const HARD_DEGREES = ['college', 'bachelor', 'master', 'phd'];
+const HARD_DEGREE_LABEL = { college: '大专', bachelor: '本科', master: '硕士', phd: '博士' };
+const HARD_YEAR_RANGES = ['1-3', '3-5', '5-8', '8-10', '10+'];
+const HARD_YEAR_LABEL = { '1-3': '1-3 年', '3-5': '3-5 年', '5-8': '5-8 年', '8-10': '8-10 年', '10+': '10 年以上' };
+
+// 院校要求：按 Boss 简历上的蓝底标签词匹配，不内置校名名单。
+// 实证标签形如「211院校」「QS世界大学排名TOP50」。用户口径：985/双一流/QS 一定显示标签，
+// 读到教育经历但没有任何标签 → 视为四非学校 → 不达标；完全读不到教育段才放行。
+const HARD_SCHOOLS = ['doubleFirstClass', 'c211', 'c985', 'overseas', 'qs100', 'qs500'];
+const HARD_SCHOOL_LABEL = {
+  doubleFirstClass: '双一流院校', c211: '211院校', c985: '985院校',
+  overseas: '留学生', qs100: 'QS 100', qs500: 'QS 500',
+};
+const HARD_QS_CAP = { qs100: 100, qs500: 500 };
+const HARD_GENDERS = ['male', 'female'];
+const HARD_GENDER_LABEL = { male: '男', female: '女' };
+const HARD_JOB_HOPS = ['lt3in5y', 'tenure1y'];
+const HARD_JOB_HOP_LABEL = { lt3in5y: '5年少于3份', tenure1y: '每份任职≥1年' };
+
+function extractSchoolTags(raw) {
+  const text = String(raw || '');
+  const found = [];
+  if (/双一流/.test(text)) found.push('doubleFirstClass');
+  if (/211\s*院校|211高校/.test(text)) found.push('c211');
+  if (/985\s*院校|985高校/.test(text)) found.push('c985');
+  if (/留学生|海外留学|境外院校|留学经历/.test(text)) found.push('overseas');
+  let qsRank = null;
+  const re = /QS\s*(?:世界大学排名)?\s*TOP\s*(\d+)/gi;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const n = +m[1];
+    if (qsRank == null || n < qsRank) qsRank = n;
+  }
+  const hasEdu = /教育经历|教育背景|教育情况/.test(text)
+    || /(大学|学院|学校|University|College)[\s\S]{0,60}(本科|硕士|博士|大专|专科|学士)/i.test(text);
+  return { found, qsRank, hasEdu, hasTag: found.length > 0 || qsRank != null };
+}
+
+function checkSchools(raw, selected) {
+  const info = extractSchoolTags(raw);
+  if (!info.hasEdu) return { ok: true, unknown: true, info, matched: [] };
+  const matched = [];
+  for (const s of selected) {
+    if (s === 'qs100' || s === 'qs500') {
+      // 数字包含：TOP50 满足 QS 100，TOP100 满足 QS 500
+      if (info.qsRank != null && info.qsRank <= HARD_QS_CAP[s]) matched.push(s);
+    } else if (info.found.includes(s)) matched.push(s);
+  }
+  return { ok: matched.length > 0, fourNon: !info.hasTag, unknown: false, info, matched };
+}
+
+/**
+ * 跳槽频率：只在全文评分时判定，预筛调用方会显式跳过。
+ * 只认「工作经历」章节里的时间区间；找不到独立章节标题时按信息不足放行，不误杀。
+ * lt3in5y：近 5 年内开始的工作段 < 3 才通过。
+ * tenure1y：每段任职 ≥ 1 年；「至今」的当前这份不足 1 年豁免（避免新人被误杀）。
+ */
+function checkJobHop(raw, mode) {
+  if (!mode || mode === 'any') return { ok: true, applicable: false };
+  const work = sliceWorkSection(raw);
+  if (!work) return { ok: true, unknown: true, spans: 0 };
+  const spans = parseSpans(work);
+  if (spans.length < 2) return { ok: true, unknown: true, spans: spans.length };
+  const now = new Date();
+  const nowY = now.getFullYear() + now.getMonth() / 12;
+  if (mode === 'lt3in5y') {
+    const recent = spans.filter((s) => s.s >= nowY - 5).length;
+    return { ok: recent < 3, unknown: false, recent, spans: spans.length };
+  }
+  if (mode === 'tenure1y') {
+    const short = spans.filter((s) => {
+      const current = Math.abs(s.e - nowY) < 0.2;
+      return (s.e - s.s) < 1 && !current;
+    }).length;
+    return { ok: short === 0, unknown: false, short, spans: spans.length };
+  }
+  return { ok: true, applicable: false };
+}
+
+// 把一段教育经历文本解析成 { degree, fullTime }。degree 未识别返回 null。
+function parseEduSegment(seg) {
+  const s = String(seg || '');
+  let degree = null;
+  if (/博士|phd/i.test(s)) degree = 'phd';
+  else if (/硕士|研究生|mba|emba/i.test(s)) degree = 'master';
+  else if (/本科|学士/.test(s)) degree = 'bachelor';
+  else if (/大专|专科/.test(s)) degree = 'college';
+  // 只有明确出现非全日制标记才判为非全日制；没写就按全日制（Boss 页面会标注）
+  const fullTime = !/非全日制|成人教育|自考|函授|网络教育|电大|在职学历/i.test(s);
+  return { degree, fullTime };
+}
+
+// 从简历全文切出教育经历段。兼容「教育经历/教育背景/教育情况」标题，
+// 也兼容没标题时「学校名 + 学历词」散落在文末的情况（退化为全段扫描）。
+function educationSegments(raw) {
+  const lines = String(raw || '').split('\n');
+  const headIdx = lines.findIndex((l) => /^\s*(教育经历|教育背景|教育情况|教育|Education)\s*[:：]?\s*$/i.test(l));
+  let scope;
+  if (headIdx >= 0) {
+    // 截到下一个同级章节标题
+    let end = lines.length;
+    for (let i = headIdx + 1; i < lines.length; i++) {
+      if (/^\s*(工作经历|工作经验|项目经历|专业技能|自我评价|荣誉|证书)\s*[:：]?\s*$/.test(lines[i])) { end = i; break; }
+    }
+    scope = lines.slice(headIdx + 1, end);
+  } else {
+    scope = lines;
+  }
+  // 每段按空行/学校行切分：先按空行分组，组内再按「学历词」各起一段
+  const groups = [];
+  let buf = [];
+  for (const l of scope) {
+    if (!l.trim()) { if (buf.length) { groups.push(buf.join('\n')); buf = []; } continue; }
+    buf.push(l);
+  }
+  if (buf.length) groups.push(buf.join('\n'));
+  // 一个 group 里可能含多段学历（如本科+硕士），按学历词再切
+  const segs = [];
+  for (const g of groups) {
+    const parts = g.split(/(?=博士|phd|硕士|研究生|mba|emba|本科|学士|大专|专科)/i).filter((x) => x && x.trim());
+    if (parts.length > 1) segs.push(...parts);
+    else segs.push(g);
+  }
+  return segs.filter((s) => /博士|phd|硕士|研究生|mba|emba|本科|学士|大专|专科/i.test(s));
+}
+
+// 年限区间判定：落在任一所选区间即达标。区间边界按左闭右开，10+ 为 >=10。
+function yearInRanges(years, ranges) {
+  if (years == null || !isFinite(years)) return false;
+  const list = Array.isArray(ranges) ? ranges : [];
+  if (!list.length) return true;
+  const inRange = (y, r) => {
+    switch (r) {
+      case '1-3': return y >= 1 && y < 3;
+      case '3-5': return y >= 3 && y < 5;
+      case '5-8': return y >= 5 && y < 8;
+      case '8-10': return y >= 8 && y < 10;
+      case '10+': return y >= 10;
+      default: return false;
+    }
+  };
+  return list.some((r) => inRange(years, r));
+}
+
+/**
+ * 解析最终生效的硬筛选配置：全局开启则强制覆盖岗位，否则用岗位自己的。
+ * globalFilter / positionFilter 形如 { enabled, degrees, yearRanges }。
+ */
+function resolveHardFilter(globalFilter, positionFilter) {
+  const pick = (x) => ({
+    enabled: !!x.enabled,
+    degrees: x.degrees || [],
+    yearRanges: x.yearRanges || [],
+    schools: x.schools || [],
+    gender: x.gender || 'any',
+    jobHop: x.jobHop || 'any',
+    genderSelector: x.genderSelector || '',
+  });
+  const g = globalFilter || {};
+  const p = positionFilter || {};
+  if (g.enabled) return { ...pick(g), source: 'global' };
+  if (p.enabled) return { ...pick(p), source: 'position' };
+  return { ...pick({}), source: 'none' };
+}
+
+/**
+ * 硬门槛判定。filter 已由调用方处理全局覆盖。
+ * opts: { skipJobHop:boolean, genderBadge:'male'|'female'|'' }
+ * 返回 { filtered, reason, degreeOk, yearsOk, schoolOk, genderOk, jobHopOk, detail }。
+ * 口径：读到且明确不达标才淘汰；信息不足一律放行，避免 OCR 漏字误杀。
+ * 例外：院校标签按用户口径——读到教育经历但无任何标签视为「四非」，属于明确不达标。
+ */
+function checkHardFilter(resumeText, filter, opts = {}) {
+  const f = filter || {};
+  const degrees = Array.isArray(f.degrees) ? f.degrees.filter((d) => HARD_DEGREES.includes(d)) : [];
+  const ranges = Array.isArray(f.yearRanges) ? f.yearRanges.filter((r) => HARD_YEAR_RANGES.includes(r)) : [];
+  const schools = Array.isArray(f.schools) ? f.schools.filter((s) => HARD_SCHOOLS.includes(s)) : [];
+  const gender = HARD_GENDERS.includes(f.gender) ? f.gender : 'any';
+  const jobHop = HARD_JOB_HOPS.includes(f.jobHop) ? f.jobHop : 'any';
+  const raw = String(resumeText || '');
+  const out = {
+    filtered: false, reason: '', degreeOk: true, yearsOk: true,
+    schoolOk: true, genderOk: true, jobHopOk: true, detail: {},
+  };
+  const add = (why) => { out.filtered = true; out.reason = out.reason ? `${out.reason}；${why}` : why; };
+
+  // 学历：任一段「全日制 + 达门槛」即通过
+  if (degrees.length) {
+    const minRank = Math.min(...degrees.map((d) => DEGREE_RANK[d]));
+    const segs = educationSegments(raw).map(parseEduSegment);
+    const qualified = segs.find((s) => s.degree && s.fullTime && DEGREE_RANK[s.degree] >= minRank);
+    // 没解析到任何带学历的段（信息不足）→ 放行，不因读不到就淘汰
+    out.degreeOk = segs.length === 0 ? true : !!qualified;
+    out.detail.education = segs.map((s) => `${DEGREE_LABEL[s.degree] || '未识别'}${s.fullTime ? '全日制' : '非全日制'}`);
+    out.detail.degreeNeed = degrees.map((d) => HARD_DEGREE_LABEL[d]).join('/');
+    if (!out.degreeOk) add(`硬筛选[学历]：要求全日制${out.detail.degreeNeed}及以上，简历学历（${out.detail.education.join('、') || '未标明'}）不达标`);
+  }
+
+  // 年限：解析年数后判是否落在所选区间
+  if (ranges.length) {
+    const r = parseResume(raw, DEFAULT_JOB_TYPE);
+    const years = r.years;
+    out.detail.years = years;
+    out.detail.yearNeed = ranges.map((x) => HARD_YEAR_LABEL[x]).join('/');
+    out.yearsOk = years == null ? true : yearInRanges(years, ranges);
+    if (!out.yearsOk) add(`硬筛选[年限]：要求 ${out.detail.yearNeed}，简历约 ${years} 年`);
+  }
+
+  // 院校：按蓝底标签词匹配；QS 按数字包含（TOP50 满足 QS 100）
+  if (schools.length) {
+    const s = checkSchools(raw, schools);
+    out.schoolOk = s.ok;
+    out.detail.schools = {
+      need: schools.map((x) => HARD_SCHOOL_LABEL[x]).join('/'),
+      tags: s.info.found.map((x) => HARD_SCHOOL_LABEL[x]),
+      qsRank: s.info.qsRank,
+      fourNon: !!s.fourNon,
+      unknown: !!s.unknown,
+      matched: s.matched.map((x) => HARD_SCHOOL_LABEL[x]),
+    };
+    if (!s.ok) {
+      const tags = out.detail.schools.tags.join('、') || (s.info.qsRank != null ? `QS TOP${s.info.qsRank}` : '无');
+      add(s.fourNon
+        ? `硬筛选[院校]：要求 ${out.detail.schools.need}，简历教育经历无院校标签（按四非学校处理）`
+        : `硬筛选[院校]：要求 ${out.detail.schools.need}，简历标签为 ${tags}，不匹配`);
+    }
+  }
+
+  // 性别：依赖浏览器只读抓取的角标；读不到一律放行
+  if (gender !== 'any') {
+    const badge = String(opts.genderBadge || '').toLowerCase();
+    const known = badge === 'male' || badge === 'female';
+    out.genderOk = !known || badge === gender;
+    out.detail.gender = { need: HARD_GENDER_LABEL[gender], read: known ? HARD_GENDER_LABEL[badge] : '未读到（放行）' };
+    if (!out.genderOk) add(`硬筛选[性别]：要求${HARD_GENDER_LABEL[gender]}，简历角标为${HARD_GENDER_LABEL[badge]}`);
+  }
+
+  // 跳槽频率：预筛跳过（首屏+末两屏读不到完整工作经历），只在全文评分时判
+  if (jobHop !== 'any') {
+    if (opts.skipJobHop) {
+      out.detail.jobHop = { need: HARD_JOB_HOP_LABEL[jobHop], skipped: true, note: '预筛跳过，留待全文判定' };
+    } else {
+      const h = checkJobHop(raw, jobHop);
+      out.jobHopOk = h.ok;
+      out.detail.jobHop = { need: HARD_JOB_HOP_LABEL[jobHop], ...h };
+      if (!h.ok) {
+        add(jobHop === 'lt3in5y'
+          ? `硬筛选[跳槽]：要求 5年少于3份，近5年识别到 ${h.recent} 段工作经历（共 ${h.spans} 段）`
+          : `硬筛选[跳槽]：要求每份任职≥1年，有 ${h.short} 段不足1年（共 ${h.spans} 段）`);
+      }
+    }
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------- 词表
 
@@ -1121,7 +1482,7 @@ function gradeOf(score, thresholds) {
  * 关键词相关的入参既可以直接平铺（keywords/kwGate/kwBonus/vetoRules），
  * 也可以整块传 position，调用方不用拆包。
  */
-function scoreResume({ resumeText, jdText, jobName, thresholds, jobType, keywords, kwGate, kwBonus, kwPenalty, kwFloor, vetoRules, industryVeto, position }) {
+function scoreResume({ resumeText, jdText, jobName, thresholds, jobType, keywords, kwGate, kwBonus, kwPenalty, kwFloor, vetoRules, industryVeto, position, hardFilter, scoringConfig }) {
   const src = position || {};
   const rawType = jobType ?? src.jobType;
   const jdSource = jdText ?? src.jdText ?? '';
@@ -1129,6 +1490,9 @@ function scoreResume({ resumeText, jdText, jobName, thresholds, jobType, keyword
   const resume = parseResume(resumeText, type);
   const jd = parseJd(jdSource, type);
 
+  // 有效维度集来自 config.scoringConfig（两层权重 + 停用 + 自定义维度）。
+  // 提前解析，让被否决的分支也能记录配置版本；缺配置时回退到技能默认的七维扁平权重。
+  const scoring = resolveScoring(scoringConfig);
   const params = keywordParams({
     kwGate: kwGate ?? src.kwGate,
     kwBonus: kwBonus ?? src.kwBonus,
@@ -1158,12 +1522,22 @@ function scoreResume({ resumeText, jdText, jobName, thresholds, jobType, keyword
     industryVetoHit = `无对口行业经验：岗位关键词（${pool.slice(0, 6).join('/') || '未配置'}）一个都未命中，本岗位已开启行业一票否决`;
   }
 
+  // 硬门槛筛选：最高优先级，绝对淘汰、不受关键词放行影响。
+  // 配置已由调用方处理「全局覆盖岗位」，这里只认最终生效的那一份。
+  // genderBadge 由 resume.js 挂在 hardFilter 上（浏览器只读抓取的角标），必须透传给判定，
+  // 否则性别门槛在全文评分时会因「读不到」一律放行而形同虚设。
+  const effHardFilter = hardFilter ?? src.hardFilter;
+  const hard = checkHardFilter(resumeText, effHardFilter, {
+    genderBadge: (effHardFilter && effHardFilter.genderBadge) || '',
+  });
   const custom = checkCustomVeto(resume, parseVetoRules(vetoRules ?? src.vetoRules ?? ''));
-  const veto = custom.vetoed
-    ? { vetoed: true, reason: custom.reason, soft: false, waived: [] }
-    : industryVetoHit
-      ? { vetoed: true, reason: industryVetoHit, soft: false, waived: [], industry: true }
-      : checkVeto(resume, jd, { waiveYears });
+  const veto = hard.filtered
+    ? { vetoed: true, reason: hard.reason, soft: false, waived: [], hardFilter: true }
+    : custom.vetoed
+      ? { vetoed: true, reason: custom.reason, soft: false, waived: [] }
+      : industryVetoHit
+        ? { vetoed: true, reason: industryVetoHit, soft: false, waived: [], industry: true }
+        : checkVeto(resume, jd, { waiveYears });
 
   const keyword = {
     rate: kw.rate,
@@ -1199,6 +1573,8 @@ function scoreResume({ resumeText, jdText, jobName, thresholds, jobType, keyword
       confidence: 5,
       reason: veto.reason,
       keyword,
+      hardFilter: veto.hardFilter ? hard : null,
+      scoringVersion: scoring.version,
     };
   }
 
@@ -1212,8 +1588,13 @@ function scoreResume({ resumeText, jdText, jobName, thresholds, jobType, keyword
     resilience: gradeResilience(resume, type),
   };
 
+  // 自定义维度按行为证据/关键词规则打分，不替换内置七维的判定逻辑。
+  for (const k of Object.keys(scoring.customDefs)) {
+    dims[k] = gradeCustomDimension(resume.raw, scoring.customDefs[k]);
+  }
+
   let weighted = 0;
-  for (const k of DIMS) weighted += GRADE_SCORE[dims[k].grade] * WEIGHTS[k];
+  for (const k of scoring.keys) weighted += GRADE_SCORE[dims[k].grade] * scoring.weights[k];
 
   // 加分/扣分叠加后封顶 100、下限 0，避免关键词把分数算飞
   let total = Math.max(0, Math.min(100, Math.round(weighted) + bonus - penalty));
@@ -1232,23 +1613,23 @@ function scoreResume({ resumeText, jdText, jobName, thresholds, jobType, keyword
 
   const highlights = [];
   const gaps = [];
-  for (const k of DIMS) {
+  for (const k of scoring.keys) {
     const d = dims[k];
-    const label = DIM_LABEL[k];
+    const label = scoring.labels[k] + (scoring.softKeys.has(k) ? '（软信号）' : '');
     if (['A', 'B'].includes(d.grade) && d.advantage) highlights.push(`${label}（${d.grade}）：${d.advantage}`);
     if (['D', 'E'].includes(d.grade) && d.disadvantage) gaps.push(`${label}（${d.grade}）：${d.disadvantage}`);
   }
   // 亮点不足时用 C 级的优势补足，保证报告有内容
   if (highlights.length < 2) {
-    for (const k of DIMS) {
+    for (const k of scoring.keys) {
       const d = dims[k];
-      if (d.grade === 'C' && d.advantage && highlights.length < 3) highlights.push(`${DIM_LABEL[k]}：${d.advantage}`);
+      if (d.grade === 'C' && d.advantage && highlights.length < 3) highlights.push(`${scoring.labels[k]}：${d.advantage}`);
     }
   }
   if (gaps.length < 2) {
-    for (const k of DIMS) {
+    for (const k of scoring.keys) {
       const d = dims[k];
-      if (d.grade === 'C' && d.disadvantage && gaps.length < 3) gaps.push(`${DIM_LABEL[k]}：${d.disadvantage}`);
+      if (d.grade === 'C' && d.disadvantage && gaps.length < 3) gaps.push(`${scoring.labels[k]}：${d.disadvantage}`);
     }
   }
   // 共性风险信号
@@ -1276,17 +1657,18 @@ function scoreResume({ resumeText, jdText, jobName, thresholds, jobType, keyword
   }
 
   const dimensions = {};
-  for (const k of DIMS) {
+  for (const k of scoring.keys) {
     dimensions[k] = {
       grade: dims[k].grade,
       score: GRADE_SCORE[dims[k].grade],
       note: dims[k].note,
       rationale: dims[k].rationale,
-      weight: WEIGHTS[k],
+      weight: scoring.weights[k],
+      ...(dims[k].lowConfidence ? { lowConfidence: true } : {}),
     };
   }
 
-  const reason = DIMS.map((k) => `${DIM_LABEL[k]}=${dims[k].grade}`).join(' ')
+  const reason = scoring.keys.map((k) => `${scoring.labels[k]}=${dims[k].grade}`).join(' ')
     + ` 关键词=${kw.rate}%${bonus ? `(+${bonus})` : ''}${penalty ? `(-${penalty})` : ''}${floored ? '(封顶C)' : ''}`;
 
   return {
@@ -1303,11 +1685,13 @@ function scoreResume({ resumeText, jdText, jobName, thresholds, jobType, keyword
     confidence: calcConfidence(resume),
     reason,
     keyword,
+    // 配置版本随报告落库：改过权重或维度后，历史分数不可直接与新结果横向比较。
+    scoringVersion: scoring.version,
   };
 }
 
 /** 多岗位横向对比：复用同一套口径，保证同一简历跨岗位标准一致 */
-function scoreMultiple({ resumeText, positions, thresholds }) {
+function scoreMultiple({ resumeText, positions, thresholds, scoringConfig }) {
   const results = (positions || []).map((p) => {
     const r = scoreResume({
       resumeText,
@@ -1322,6 +1706,8 @@ function scoreMultiple({ resumeText, positions, thresholds }) {
       kwFloor: p.kwFloor,
       vetoRules: p.vetoRules,
       industryVeto: p.industryVeto,
+      // 横向对比沿用同一套评分配置，保证同一简历跨岗位标准一致。
+      scoringConfig,
     });
     return {
       jobId: p.jobId || '',
@@ -1393,6 +1779,28 @@ module.exports = {
   DIMS,
   DIM_LABEL,
   SKILL_THRESHOLDS,
+  HARD_DEGREES,
+  HARD_DEGREE_LABEL,
+  HARD_YEAR_RANGES,
+  HARD_YEAR_LABEL,
+  HARD_SCHOOLS,
+  HARD_SCHOOL_LABEL,
+  HARD_GENDERS,
+  HARD_GENDER_LABEL,
+  HARD_JOB_HOPS,
+  HARD_JOB_HOP_LABEL,
+  DEFAULT_EVIDENCE_WORDS,
+  DEFAULT_EXCLUDE_WORDS,
+  checkHardFilter,
+  resolveHardFilter,
+  resolveScoring,
+  gradeCustomDimension,
+  extractSchoolTags,
+  checkSchools,
+  checkJobHop,
+  parseEduSegment,
+  educationSegments,
+  yearInRanges,
   JOB_TYPES,
   JOB_TYPE_LABEL,
   DEFAULT_JOB_TYPE,

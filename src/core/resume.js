@@ -20,12 +20,17 @@ class ResumeService {
    * 第一轮：简历 vs 投递岗位 JD。
    * jobId/jobName 来自会话条目上的岗位标签（不是从消息文本里猜）。
    */
-  async roundOne({ resumeText, position, thresholds }) {
+  async roundOne({ resumeText, position, thresholds, genderBadge = '' }) {
     const jdText = position.jdText
       || this.store.readJdCache(`${position.group}|${position.jobId}`)?.jdText
       || this.store.getConfig().sharedJd?.[position.group]
       || '';
     this.emit('log', { level: 'info', msg: `第一轮评分：${position.jobName || position.jobId}` });
+    // 硬门槛：全局开关打开则覆盖岗位，否则用岗位自己的配置。
+    // 性别角标由 pipeline 在简历面板打开期间只读抓取，随 filter 一起传给判定层。
+    const cfg = this.store.getConfig();
+    const hardFilter = rubric.resolveHardFilter(cfg.hardFilter, position.hardFilter);
+    hardFilter.genderBadge = genderBadge;
     const r = rubric.scoreSingle({
       resumeText,
       jdText,
@@ -39,7 +44,10 @@ class ResumeService {
       kwFloor: position.kwFloor,
       vetoRules: position.vetoRules,
       industryVeto: position.industryVeto,
+      hardFilter,
+      scoringConfig: cfg.scoringConfig,
     });
+    r.hardFilterSource = hardFilter.source;
     r.matchedBy = position.jdText ? 'position_jd' : 'shared_jd';
     if (r.keyword) {
       const k = r.keyword;
@@ -66,7 +74,9 @@ class ResumeService {
       return { position_results: [], recommended_position: null, reason: '无可对比岗位' };
     }
     this.emit('log', { level: 'info', msg: `第二轮横向对比：${candidates.length} 个岗位` });
-    const r = rubric.scoreMultiple({ resumeText, positions: candidates, thresholds });
+    const r = rubric.scoreMultiple({
+      resumeText, positions: candidates, thresholds, scoringConfig: cfg.scoringConfig,
+    });
 
     const recommended = r.recommended_position
       ? r.position_results.find(

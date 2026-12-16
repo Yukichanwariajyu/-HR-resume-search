@@ -101,6 +101,56 @@ const DEFAULT_CONFIG = {
     channel: 'generic',
     timeoutMs: 10000,
   },
+  // 硬门槛筛选：全局默认 + 岗位级开关。
+  // 全局 enabled=true 时覆盖所有岗位；关闭时每个岗位用自己的 hardFilter。
+  // degrees：专科/本科/硕士/博士，选项自带「全日制」要求（任一段全日制学历达门槛即通过）。
+  // yearRanges：1-3/3-5/5-8/8-10/10+ 多选，年限必须落在所选区间之一。
+  // schools：院校标签多选（任一命中即通过）；无标签但读到了教育段 → 视为四非 → 淘汰。
+  // gender：any/male/female，依赖浏览器只读抓取的性别角标；读不到一律放行。
+  // jobHop：any/lt3in5y/tenure1y，只在全文评分时判定，不进入首屏快筛。
+  // genderSelector：可选，浏览器抓角标时优先使用的 CSS 选择器（留作现场校准）。
+  hardFilter: {
+    enabled: false,
+    degrees: [],
+    yearRanges: [],
+    schools: [],
+    gender: 'any',
+    jobHop: 'any',
+    genderSelector: '',
+  },
+  // 简历评分配置：两层权重（3 大类 → 类内维度），还原 resume-analyzer 技能标准公式。
+  // 类权重合计 100、每类内 ratio 合计 100；最终维度权重 = 类权重 × 类内占比。
+  // 维度可停用（占比归零，其余维度按比例回摊）；自定义维度 dims 归到某个 group。
+  scoringConfig: {
+    version: 1,
+    groups: [
+      { key: 'basic', label: '基础情况', weight: 20, tag: '冰山上 · 可见', dims: [
+        { key: 'basic_fit', label: '基础情况', ratio: 100, enabled: true, builtin: true },
+      ] },
+      { key: 'professional', label: '专业情况', weight: 50, tag: '冰山上 · 可验证', dims: [
+        { key: 'skill_match', label: '专业技能', ratio: 30, enabled: true, builtin: true },
+        { key: 'experience_match', label: '工作经历', ratio: 35, enabled: true, builtin: true },
+        { key: 'project_evidence', label: '项目经验', ratio: 35, enabled: true, builtin: true },
+      ] },
+      { key: 'potential', label: '潜力', weight: 30, tag: '冰山下 · 难速测', dims: [
+        { key: 'learning_agility', label: '学习敏锐度', ratio: 35, enabled: true, builtin: true },
+        { key: 'communication', label: '沟通协作', ratio: 30, enabled: true, builtin: true },
+        { key: 'resilience', label: '抗压能力', ratio: 35, enabled: true, builtin: true },
+      ] },
+    ],
+    customDimensions: [],
+  },
+  // 七维文字描述（只作说明，不参与打分）。key 与 resume-rubric.js 的 DIMS 对应。
+  // 默认取自 resume-analyzer 技能 scoring-rubric.md，可在「维度」页修改。
+  dimensionDescriptions: {
+    basic_fit: '综合评估教育背景、专业背景、年龄与工作年限。教育看学历层次（博士>硕士>统招本科>统招专科）；年限以 JD 要求为基准，超出为优、略低（≤2年）合格、差距较大为不足。其他维度为 A 时，年限略低可放宽一级。',
+    skill_match: '评估技术栈与 JD 的匹配度与生态兼容性，不靠关键词机械匹配。看核心语言/框架是否一致、是否有「精通/源码级/二次开发」等深度信号、生态工具是否重叠。罗列 10+ 技术栈却无深度信号要降级。',
+    experience_match: '看行业/业务是否匹配、职级与年限是否合理、工作重心是否与 JD 职责重叠、公司规模是否对标。2 年从 P5 到 P7 需警惕降级，5 年未晋升需关注潜力。',
+    project_evidence: '看项目规模（QPS/数据量/分布式复杂度）、候选人角色（主导/负责 vs 参与）、成果是否量化（响应时间、转化率、GMV）、是否有攻坚与救场记录。规模+量化同时具备才给 A。',
+    learning_agility: '看跨技术领域迁移是否成功且有产出、是否有博客/GitHub/开源等技术社区信号、是否体现行业认知。GitHub 只有 Fork 或博客全是入门笔记加分有限。',
+    communication: '看协作范围（跨产品/运营/测试等多角色）、协作角色（推动 vs 配合）、领导力信号（带团队/主持评审）、简历文字表达是否清晰。均为独立开发、无协作信号为 D。',
+    resilience: '不看形容词，看动词、数据、归因方式。看并行项目与时间管理痕迹、困难叙事是否「我+拆解步骤」、是否承认失误并复盘、有无救火/On-Call/灾备关键词、离职归因是否客观。归因外部化或抱怨为低分。',
+  },
   positions: [
     {
       jobId: 'demo-cv',
@@ -111,6 +161,7 @@ const DEFAULT_CONFIG = {
       kwFloor: 25,
       industryVeto: false,
       vetoRules: '',
+      hardFilter: { enabled: false, degrees: [], yearRanges: [], schools: [], gender: 'any', jobHop: 'any', genderSelector: '' },
       jobName: 'AI研发工程师（CV方向）',
       group: 'AI研发工程师',
       keywords: ['计算机视觉', 'PyTorch', 'CNN', '图像识别'],
@@ -126,6 +177,7 @@ const DEFAULT_CONFIG = {
       kwFloor: 25,
       industryVeto: false,
       vetoRules: '',
+      hardFilter: { enabled: false, degrees: [], yearRanges: [], schools: [], gender: 'any', jobHop: 'any', genderSelector: '' },
       jobName: 'AI研发工程师（NLP方向）',
       group: 'AI研发工程师',
       keywords: ['自然语言处理', 'Transformer', 'BERT', 'LLM'],
@@ -141,6 +193,7 @@ const DEFAULT_CONFIG = {
       kwFloor: 25,
       industryVeto: false,
       vetoRules: '',
+      hardFilter: { enabled: false, degrees: [], yearRanges: [], schools: [], gender: 'any', jobHop: 'any', genderSelector: '' },
       jobName: 'AI研发工程师（多模态方向）',
       group: 'AI研发工程师',
       keywords: ['多模态', 'CLIP', '图文对齐'],
@@ -199,6 +252,11 @@ class Store {
         thresholds: { ...DEFAULT_CONFIG.grading.thresholds, ...(raw.grading?.thresholds || {}) },
       },
       notify: { ...DEFAULT_CONFIG.notify, ...(raw.notify || {}) },
+      hardFilter: { ...DEFAULT_CONFIG.hardFilter, ...(raw.hardFilter || {}) },
+      dimensionDescriptions: { ...DEFAULT_CONFIG.dimensionDescriptions, ...(raw.dimensionDescriptions || {}) },
+      // scoringConfig 是含数组的两层结构，只做整体替换，避免浅合并把 groups 冲掉。
+      scoringConfig: (raw.scoringConfig && Array.isArray(raw.scoringConfig.groups))
+        ? raw.scoringConfig : DEFAULT_CONFIG.scoringConfig,
       positions: raw.positions?.length ? raw.positions : DEFAULT_CONFIG.positions,
       sharedJd: raw.sharedJd || DEFAULT_CONFIG.sharedJd,
       scripts: { ...DEFAULT_CONFIG.scripts, ...(raw.scripts || {}) },
@@ -212,7 +270,7 @@ class Store {
   saveConfig(patch) {
     const cur = this.getConfig();
     const next = { ...cur, ...patch };
-    for (const key of ['profile', 'llm', 'reader', 'guard', 'humanize', 'grading', 'notify', 'scripts']) {
+    for (const key of ['profile', 'llm', 'reader', 'guard', 'humanize', 'grading', 'notify', 'scripts', 'hardFilter', 'dimensionDescriptions']) {
       if (patch[key] && typeof patch[key] === 'object' && !Array.isArray(patch[key])) {
         next[key] = { ...cur[key], ...patch[key] };
       }
@@ -225,6 +283,11 @@ class Store {
     }
     if (patch.humanize?.overrides) {
       next.humanize.overrides = { ...cur.humanize.overrides, ...patch.humanize.overrides };
+    }
+    // 评分配置整体替换；非法提交（缺 groups）保留原值，防止把结构写坏。
+    if (patch.scoringConfig) {
+      next.scoringConfig = Array.isArray(patch.scoringConfig.groups)
+        ? patch.scoringConfig : cur.scoringConfig;
     }
     writeJsonAtomic(this.configFile, next);
     return this.getConfig();

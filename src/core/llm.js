@@ -75,6 +75,36 @@ class LlmClient {
     }
   }
 
+  async suggestKeywords({ jobName, jobType, jdText, direction, existingKeywords = [] }) {
+    if (!this.ready) throw new Error('请先在「配置」中启用并填写可用的 LLM 接口');
+    const cfg = this.getConfig();
+    const typeLabel = { tech: '技术/研发', sales: '销售/商务', marketing: '市场/运营', general: '通用/职能' }[jobType] || '通用/职能';
+    const { content } = await this.chat([
+      {
+        role: 'system',
+        content: '你是招聘岗位关键词整理助手。根据岗位信息输出适合简历检索/匹配的中文或英文专业关键词，关键词应具体、可在简历中识别，避免空泛软素质、歧视性词语、职位名称的简单重复。仅输出 JSON 对象：{"keywords":["词1","词2"]}。建议 8-15 个；若岗位信息仍不足以判断具体领域或业务方向，不要猜测，输出 {"keywords":[],"needDirection":true,"reason":"需要补充的方向"}。',
+      },
+      {
+        role: 'user',
+        content: JSON.stringify({
+          岗位名称: jobName || '', 岗位类型: typeLabel, 岗位JD: jdText || '', 补充方向: direction || '',
+          已有关键词: existingKeywords,
+          要求: direction ? '结合补充方向生成关键词。' : '先依岗位名称和 JD 生成；如无法确定核心业务领域、客户或技术方向，请返回 needDirection=true，不要臆造。',
+        }),
+      },
+    ], { json: true, temperature: 0.2 });
+    const parsed = extractJson(content);
+    if (!parsed || !Array.isArray(parsed.keywords)) throw new Error('模型返回格式无法识别，请重试');
+    const seen = new Set();
+    const keywords = parsed.keywords
+      .filter((x) => typeof x === 'string')
+      .map((x) => x.trim().replace(/[|,，、;；\n\r]+/g, ' ').replace(/\s+/g, ' '))
+      .filter((x) => x && x.length <= 40)
+      .filter((x) => { const k = x.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
+      .slice(0, 20);
+    return { keywords, needDirection: !!parsed.needDirection, reason: String(parsed.reason || '').slice(0, 200) };
+  }
+
   async ping() {
     const t0 = Date.now();
     const { content } = await this.chat([{ role: 'user', content: '只回复两个字：正常' }], { temperature: 0 });
