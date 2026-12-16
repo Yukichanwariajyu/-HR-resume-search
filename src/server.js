@@ -161,6 +161,26 @@ async function handleApi(req, res, p, url, ctx) {
     const result = await llm.suggestKeywords({ jobName, jobType, jdText, direction, existingKeywords });
     return sendJson(res, 200, { ok: true, ...result });
   }
+  if (p === '/api/llm/ping' && req.method === 'POST') {
+    const body = await readBody(req);
+    const current = store.getConfig();
+    const input = body.llm && typeof body.llm === 'object' ? body.llm : {};
+    const llmConfig = {
+      ...current.llm,
+      enabled: input.enabled === undefined ? current.llm.enabled : !!input.enabled,
+      baseUrl: String(input.baseUrl ?? current.llm.baseUrl ?? '').trim(),
+      apiKey: String(input.apiKey ?? current.llm.apiKey ?? '').trim(),
+      model: String(input.model ?? current.llm.model ?? '').trim(),
+      timeoutMs: Math.max(1000, Math.min(180000, Number(input.timeoutMs) || current.llm.timeoutMs || 60000)),
+    };
+    const llm = new LlmClient(() => ({ ...current, llm: llmConfig }));
+    try {
+      const result = await llm.ping();
+      return sendJson(res, 200, { ok: true, ...result });
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message || String(e) });
+    }
+  }
   if (p === '/api/config' && req.method === 'POST') {
     const patch = await readBody(req);
     const config = store.saveConfig(patch);
